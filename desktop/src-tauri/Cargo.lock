@@ -3081,13 +3081,14 @@ dependencies = [
 
 [[package]]
 name = "swipe-backup"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "futures-util",
  "getrandom 0.4.4",
  "rfd",
  "serde",
+ "sha2",
  "tauri",
  "tauri-build",
  "tempfile",

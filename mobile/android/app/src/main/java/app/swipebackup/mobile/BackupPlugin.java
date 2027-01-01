@@ -40,7 +40,8 @@ public class BackupPlugin extends Plugin {
     private TransferQueue queue;
     private List<TransferQueue.Job> batch = List.of();
     private ActivityResultLauncher<Intent> manage;
-    private PluginCall changing;
+    private PluginCall changing, playing;
+    private ActivityResultLauncher<Intent> player;
 
     @Override
     public void load() {
@@ -59,6 +60,13 @@ public class BackupPlugin extends Plugin {
             connection.edit().putBoolean("auto", canManage()).apply();
             changing.resolve(status());
             changing = null;
+        });
+        player = bridge.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            if (playing == null) return;
+            if (result.getResultCode() == PlayerActivity.UNSUPPORTED) {
+                playing.reject("Cannot play this video. Check the file format and media access.");
+            } else playing.resolve();
+            playing = null;
         });
         deletion = bridge.registerForActivityResult(
                 new ActivityResultContracts.StartIntentSenderForResult(), result -> {
@@ -182,6 +190,26 @@ public class BackupPlugin extends Plugin {
                 call.reject("Preview unavailable. Refresh your library.");
             }
         });
+    }
+
+    @PluginMethod
+    public void play(PluginCall call) {
+        try {
+            Library.Item item = library.current(call.getString("key"));
+            if (!item.video) { call.reject("Select a video to play."); return; }
+            getActivity().runOnUiThread(() -> {
+                if (playing != null) { call.reject("Video already open."); return; }
+                playing = call;
+                try {
+                    player.launch(new Intent(getContext(), PlayerActivity.class).setData(item.uri));
+                } catch (RuntimeException e) {
+                    playing = null;
+                    call.reject("Could not open the video player.");
+                }
+            });
+        } catch (RuntimeException e) {
+            call.reject("Video unavailable. Refresh your library.");
+        }
     }
 
     @Override protected void handleOnDestroy() {

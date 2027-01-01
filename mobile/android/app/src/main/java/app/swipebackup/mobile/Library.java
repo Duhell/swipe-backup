@@ -8,7 +8,8 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.provider.MediaStore;
 import android.util.Base64;
-import android.util.Size;
+import android.graphics.ImageDecoder;
+import android.media.MediaMetadataRetriever;
 import com.getcapacitor.JSObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -91,12 +92,37 @@ final class Library {
         throw new IllegalStateException("Media changed");
     }
 
+    private Bitmap photo(Uri uri) throws IOException {
+        // MediaStore thumbnails can already be cropped. Decode the full frame at a bounded size,
+        // leaving EXIF orientation to ImageDecoder and preserving both dimensions.
+        ImageDecoder.Source source = ImageDecoder.createSource(resolver, uri);
+        return ImageDecoder.decodeBitmap(source, (decoder, info, ignored) -> {
+            int width = info.getSize().getWidth(), height = info.getSize().getHeight();
+            double scale = Math.min(1.0, Math.min(1200.0 / width, 1800.0 / height));
+            decoder.setTargetSize(Math.max(1, (int) Math.round(width * scale)),
+                    Math.max(1, (int) Math.round(height * scale)));
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        });
+    }
+
+    private Bitmap poster(Uri uri) throws IOException {
+        try (MediaMetadataRetriever video = new MediaMetadataRetriever()) {
+            try (android.os.ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
+                if (file == null) throw new IOException("Video unavailable");
+                video.setDataSource(file.getFileDescriptor());
+            }
+            Bitmap frame = video.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 960, 1440);
+            if (frame == null) throw new IOException("No video frame");
+            return frame;
+        }
+    }
+
     String preview(String key) throws IOException {
         Item item = current(key);
-        Bitmap bitmap = resolver.loadThumbnail(item.uri, new Size(960, 1200), null);
+        Bitmap bitmap = item.video ? poster(item.uri) : photo(item.uri);
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 86, out);
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)) throw new IOException("Preview unavailable");
             return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
         } finally {
             bitmap.recycle();

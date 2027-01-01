@@ -10,6 +10,7 @@ const paths = {
   check: 'M5 12l5 5L20 7',
   next: 'm9 6 6 6-6 6',
   refresh: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',
+  play: 'M7 4.5v15l12-7.5z',
   video: 'M4 5h11v14H4zM15 10l6-4v12l-6-4',
 }
 </script>

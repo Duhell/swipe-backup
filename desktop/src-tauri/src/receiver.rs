@@ -8,6 +8,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     io,
@@ -22,6 +23,7 @@ use tokio::{io::AsyncWriteExt, time::timeout};
 #[derive(Clone, Serialize)]
 pub struct Receipt {
     saved: bool,
+    sha256: String,
     name: String,
     bytes: u64,
     received: u64,
@@ -177,13 +179,13 @@ async fn pair(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(receiver): State<Arc<Receiver>>,
     headers: HeaderMap,
-) -> Result<Status, Status> {
+) -> Result<(Status, [(&'static str, &'static str); 1]), Status> {
     if !is_local(peer.ip()) {
         return Err(Status::FORBIDDEN);
     }
     receiver.check_pin(&headers)?;
     *receiver.paired.lock().unwrap() = true;
-    Ok(Status::NO_CONTENT)
+    Ok((Status::NO_CONTENT, [("x-swipe-checksum", "sha256")]))
 }
 
 async fn upload(
@@ -213,6 +215,7 @@ async fn upload(
         .into_parts();
     let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, tokio::fs::File::from_std(file));
     let mut stream = body.into_data_stream();
+    let mut digest = Sha256::new();
     let mut total = 0;
     while let Some(chunk) = timeout(Duration::from_secs(60), stream.next())
         .await
@@ -224,6 +227,7 @@ async fn upload(
             return Err(Status::BAD_REQUEST);
         }
         file.write_all(&chunk).await.map_err(storage_error)?;
+        digest.update(&chunk);
     }
     file.flush().await.map_err(storage_error)?;
     if total != bytes {
@@ -237,6 +241,7 @@ async fn upload(
         .map_err(storage_error)?;
     let receipt = Receipt {
         saved: true,
+        sha256: format!("{:x}", digest.finalize()),
         name: saved_name,
         bytes,
         received: SystemTime::now()
@@ -361,6 +366,34 @@ mod tests {
     }
 
     #[test]
+    fn pairing_advertises_checksums_only_after_authentication() {
+        let receiver = Arc::new(Receiver::new(PathBuf::new()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let peer = "127.0.0.1:80".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            runtime.block_on(pair(
+                ConnectInfo(peer),
+                State(receiver.clone()),
+                headers.clone()
+            )),
+            Err(Status::UNAUTHORIZED)
+        );
+        assert!(!*receiver.paired.lock().unwrap());
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", receiver.pin).parse().unwrap(),
+        );
+        assert_eq!(
+            runtime.block_on(pair(ConnectInfo(peer), State(receiver.clone()), headers)),
+            Ok((Status::NO_CONTENT, [("x-swipe-checksum", "sha256")]))
+        );
+        assert!(*receiver.paired.lock().unwrap());
+    }
+
+    #[test]
     fn verify_before_publishing_and_keep_both_copies() {
         let dir = tempfile::tempdir().unwrap();
         let receiver = Arc::new(Receiver::new(dir.path().to_owned()));
@@ -393,6 +426,7 @@ mod tests {
             let (status, Json(receipt)) = send(data).unwrap();
             assert_eq!(status, Status::CREATED);
             assert!(receipt.saved);
+            assert_eq!(receipt.sha256, format!("{:x}", Sha256::digest(data)));
             assert_eq!(receipt.name, name);
             let path = dir.path().join(name);
             assert_eq!(fs::read_to_string(&path).unwrap(), data);

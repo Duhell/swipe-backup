@@ -1,44 +1,65 @@
 # Swipe Backup
 
-Review local photos and videos on Android and move selected originals to a desktop receiver over trusted Wi-Fi. The desktop app uses Rust, Tauri, Vue and Axum. The Android app uses Quasar, Vue and Capacitor with a Java bridge for MediaStore and streaming transfers.
+Review photos and videos on Android and back up selected originals to your own PC over trusted Wi-Fi. Swipe left to keep a file on the phone. Swipe right to queue a backup and keep reviewing. No cloud account is needed.
+
+[Download the latest release](https://github.com/Duhell/swipe-backup/releases/latest) · [What's new](CHANGELOG.md) · [Build from source](#build-android)
+
+## Quick start
+
+1. Install the desktop receiver for your PC. Choose a backup folder and leave Swipe Backup running.
+2. Connect both devices to the same trusted Wi-Fi. Scan the QR code with the Android camera to install or pair.
+3. Grant access to the photos and videos you want to review. Confirm that the address matches the PC.
+4. Try one right swipe with a spare photo. Open **Queue** and check the PC copy before considering automatic deletion.
+
+**Privacy** — Transfers use unencrypted HTTP. Keep the receiver on a trusted network. Never forward its port to the internet or share a pairing QR or PIN.
 
 ## Install the desktop receiver
 
-Use the installer for your 64-bit PC in `installers/`. Quit any earlier Swipe Backup instance from the system tray before launching the new version. Closing the window leaves the receiver running.
+Open the [release downloads](https://github.com/Duhell/swipe-backup/releases/latest) and expand **Assets**. Choose the installer for your operating system.
 
-- **Linux Mint / Ubuntu** — Open the AMD64 .deb in the package installer, or run `sudo apt install ./installers/swipe-backup_0.3.0_amd64.deb` from the project root.
-- **Windows x64** — Run `Swipe-Backup-0.3.0-windows-x64-setup.exe` under your own account. The installer is unsigned. Setup may need internet access for Microsoft Edge WebView2.
-- Launch **Swipe Backup** from the application menu. Verify the backup folder and pair the phone using the current PIN. Existing folder settings are kept for the same desktop user.
+| Platform | Download | Installation |
+| --- | --- | --- |
+| Windows x64 | File ending in `windows-x64-setup.exe` | Run setup as your own user. Setup is unsigned and may download Microsoft Edge WebView2. |
+| Linux Mint 22 / Ubuntu 24.04 AMD64 | File ending in `linux-amd64.deb` | Open in the package installer or run `sudo apt install ./Swipe-Backup-v*-linux-amd64.deb` in a folder containing just the desired version. |
+| Android 11 or newer | File ending in `android.apk` | Install directly or use the desktop QR. The same signed APK is included in both desktop releases. |
+
+Each release includes `SHA256SUMS`. On Linux, use `sha256sum --ignore-missing -c SHA256SUMS` in the download directory. On Windows, compare the output of `Get-FileHash .\Swipe-Backup-*.exe` with the matching entry.
+
+**Updating** — Upgrade the desktop first. Quit older receivers from the tray before launching the new version. Closing the window leaves the receiver running. Existing folder settings are retained. Android 0.4.0 requires SHA-256 support on the receiver. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
+
+**Previously installed a development build?** Android requires the same signing key for in-place updates. The public APK uses a separate release key. Finish pending backups and verify your copies before switching. Uninstalling a debug build clears pairing, queue and review history. Keep using builds signed by the same development key if you need to retain those records.
 
 ## Scan to install or pair
 
 Start the updated desktop app and connect your Android phone to the same trusted Wi-Fi. Scan the QR code with your camera. Click the code on the PC to enlarge it.
 
 - **Already installed** — Tap **Open Swipe Backup**, check that the displayed PC address matches your desktop, then tap **Pair with PC**.
-- **First install or older version** — Tap **Download Android app**. The PC serves its bundled debug APK directly. Install it, then return to the page and tap **Open Swipe Backup**. If the browser cannot open the app, start it manually and enter the address and PIN.
+- **First install or older version** — Tap **Download Android app**. The PC serves its bundled APK directly. Install it, then return to the page and tap **Open Swipe Backup**. If the browser cannot open the app, start it manually and enter the address and PIN.
 - **Privacy** — Treat the QR as a PIN. It carries the session PIN in the URL fragment. Settings can hide the QR and pairing details. The installer and landing page are accessible to local clients without a PIN. Pairing and uploads still require the PIN. Use only trusted Wi-Fi because HTTP is unencrypted.
 
-Build the mobile APK before the desktop app to bundle the current Android client. The Rust build copies `mobile/android/app/build/outputs/apk/debug/app-debug.apk` into the executable. Without this file the desktop still supports pairing and the page hides the download. Rebuild the desktop after updating the APK.
+For a local build without a bundled APK, install the Android app separately. Pairing still works.
 
 ## Use the Android app
 
 1. Start the current desktop build. Quit older versions from the tray first so the pairing endpoint is available. Choose a backup folder.
-2. Install the debug APK on Android 11 or newer. Allow access to the photos and videos you want to review. The app requests original media access to preserve embedded metadata, which can include location. Android 14 and newer can limit access to selected files.
+2. Install the Android APK. Allow access to the photos and videos you want to review. The app requests original media access to preserve embedded metadata, which can include location. Android 14 and newer can limit access to selected files.
 3. Pair by QR or tap **Pair PC** and enter the displayed IPv4 address including its port and six-digit PIN. To update the PIN after a receiver restart, use **Settings → Backup PC**.
-4. On **Review**, swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
+4. On **Review**, previews fit the entire frame. Tap a video to play it locally. Tap again for pause and seek controls. Close the player to return to the same card. Swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
 5. **Queue** shows progress, verified copies and failures. Transfers run one at a time in an Android data-sync foreground service, including while the app is minimized. Pending entries persist in SQLite and resume when the app reopens. Retry failures with the original PC paired. A lost receipt can leave a duplicate, so check the backup folder first.
 
 ### Removing originals
 
 By default the app keeps verified originals on the phone. Open **Queue** to remove up to 100 verified originals at once, or choose **Keep copies** to clear verified entries without deleting files. Failed transfers never qualify for deletion.
 
-On Android 12 or newer, turn on **Settings → Delete automatically**, confirm and grant Android media management access. Only new right swipes qualify. The app requires HTTP 201, saved true and the original byte count, then rechecks the original MediaStore identity and modification generation before asking Android to permanently delete it. Removals are grouped between swipes on the Review screen. If you minimize the app, return to Review to finish removals. Turning the switch off disarms pending automatic removals. System access can also be revoked in Android settings.
+On Android 12 or newer, turn on **Settings → Delete automatically**, confirm and grant Android media management access. Only new right swipes qualify. The app requires HTTP 201, `saved: true`, the original byte count and a matching SHA-256 checksum. It then rechecks the original MediaStore identity and modification generation before asking Android to permanently delete it. Removals are grouped between swipes on the Review screen. If you minimize the app, return to Review to finish removals. Turning the switch off disarms pending automatic removals. System access can also be revoked in Android settings.
 
-The deck preloads thumbnails for the current and next two files. It loads up to 50 unreviewed items and refills when exhausted. Clearing app data removes pairing, review history and the queue.
+The deck generates bounded, aspect-preserving previews from the original media for the current and next two files. It loads up to 50 unreviewed items and refills when exhausted. Clearing app data removes pairing, review history and the queue.
 
 ## Build Android
 
-Use Node.js 22 or newer, JDK 21, Android SDK platform 36, build tools 35.0.0 and platform tools. Set JAVA_HOME and ANDROID_HOME to your installations. On the Linux Mint machine used for development:
+The mobile client uses Quasar, Vue, Capacitor and Android MediaStore. The desktop uses Rust, Tauri, Vue and Axum. Installer binaries and signing keys are excluded from Git.
+
+Use Node.js 22 or newer, JDK 21, Android SDK platform 36, build tools 35.0.0 and platform tools. Set JAVA_HOME and ANDROID_HOME to your installations. For example, on Linux with a JDK at the path below, run
 
 ```sh
 export JAVA_HOME="$HOME/.local/share/swipe-jdk"
@@ -73,9 +94,11 @@ npm ci
 npm run tauri dev
 ```
 
+Local desktop builds embed `mobile/android/app/build/outputs/apk/debug/app-debug.apk` if present. Set `SWIPE_BACKUP_APK` to the absolute path of a signed APK to override it. Rebuild the desktop whenever the APK changes.
+
 To package a release on the target OS, build the Android APK first, then run `npm ci` in `desktop/` and use `npm run tauri build -- --bundles deb` on Linux or `npm run tauri build -- --bundles nsis` on Windows with the MSVC Rust toolchain. The installers are under `src-tauri/target/release/bundle/`.
 
-For a standalone executable, run `npm run tauri build -- --no-bundle` from desktop. On Linux the result is `src-tauri/target/release/swipe-backup`. Add `--debug` for a faster build under `target/debug`. Keep both lockfiles. Tauri 2.11.6 uses tauri-macros 2.6.3 here because 2.8.1 produced an UnexpectedMenuKind compile error.
+For a standalone executable, run `npm run tauri build -- --no-bundle` from desktop. On Linux the result is `src-tauri/target/release/swipe-backup`. Add `--debug` for a faster build under `target/debug`. Keep both lockfiles. Keep tauri-macros and tauri-codegen at 2.6.3 with Tauri 2.11.6. Later 2.8.1 builds caused incompatible menu and Windows icon APIs.
 
 The first launch uses **Pictures/Swipe Backup** by default. **Change** selects and remembers a writable folder. In-progress transfers finish in their original folder. The last 20 successful uploads are shown for this session. Close the window to leave the receiver running. Use the tray menu to reopen or quit. Restarting generates a new six-digit PIN.
 
@@ -99,7 +122,7 @@ Expect HTTP 201, a new entry in Recently received and a byte-for-byte copy in th
 
 ## Upload contract
 
-Check the address and PIN with `GET /v1/pair` using the same Authorization header. HTTP 204 confirms authentication. Repeat the check before each upload.
+Check the address and PIN with `GET /v1/pair` using the same Authorization header. HTTP 204 confirms authentication. The mobile client also requires the response header `X-Swipe-Checksum: sha256` before sending media. Repeat the check before each upload.
 
 Send one request per file to `POST /v1/files/{name}`. Percent-encode the original UTF-8 filename as one path segment. Send raw bytes without multipart framing or compression.
 
@@ -109,19 +132,27 @@ Send one request per file to `POST /v1/files/{name}`. Percent-encode the origina
 | Content-Length | Exact original byte count, greater than zero |
 | X-Modified-Ms | Original modification time as Unix milliseconds |
 
-The server validates the filename and media extension, streams to a temporary file, sets the modification time, syncs and verifies the byte count, then saves without overwriting. Collisions become sample (1).jpg, sample (2).jpg and so on. Verification is by size, not checksum. A successful response looks like:
+The server validates the filename and media extension, streams to a temporary file, sets the modification time, syncs and verifies the byte count, then saves without overwriting. Collisions become sample (1).jpg, sample (2).jpg and so on. Both endpoints calculate SHA-256 while streaming. The receiver returns its digest only after syncing and publishing the complete file. This checks the transferred bytes. It does not authenticate the peer, encrypt the network, or detect subsequent disk damage. For a three-byte test body containing `abc`, the receipt looks like
 
 ```json
-{"saved":true,"name":"sample.jpg","bytes":12345,"received":1700000000}
+{"saved":true,"name":"sample.jpg","bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","received":1700000000}
 ```
 
-The returned name is the actual saved filename. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and bytes equal to the original size. Keep the original on every error, missing response or mismatch. A lost acknowledgement followed by a retry can produce a duplicate.
+The returned name is the actual saved filename. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and both a matching integer byte count and a matching lowercase SHA-256 digest. Keep the original on every error, missing response or mismatch. A lost acknowledgement followed by a retry can produce a duplicate.
 
 Common errors include 400 for invalid metadata, filename or body, 401 for a wrong PIN, 403 for a non-local client, 408 after 60 seconds without a chunk, 429 after ten failed PIN attempts in a rolling minute across all clients and 507 for storage errors.
 
 ## Development checks
 
-Run in desktop:
+Run the gesture, queue and receipt tests from `mobile/` with Node.js and JDK 21.
+
+```sh
+npm test
+javac -d android/app/build/receipt-test android/app/src/main/java/app/swipebackup/mobile/Receipt.java test/ReceiptTest.java
+java -cp android/app/build/receipt-test app.swipebackup.mobile.ReceiptTest
+```
+
+Run the desktop checks in `desktop/` after `npm ci` and installing the native build dependencies.
 
 ```sh
 npm run build
@@ -130,3 +161,34 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+## Release a new version
+
+Start from a clean checkout on `main` with the latest release tag available. Replace `0.4.1` with the next version.
+
+```sh
+git fetch --tags
+node scripts/release.mjs prepare 0.4.1
+git diff
+```
+
+The script updates both package manifests and lockfiles, Rust and Tauri versions, Android version name and code, and drafts a dated [changelog](CHANGELOG.md) entry from commits since the current tag. Edit the draft into user-facing changes, review it and run the checks above. Then publish the version.
+
+```sh
+node scripts/release.mjs notes v0.4.1
+git add CHANGELOG.md desktop mobile
+git commit -m "Release 0.4.1"
+git tag v0.4.1
+git push origin main
+git push origin v0.4.1
+```
+
+The [release workflow](.github/workflows/release.yml) rejects mismatched tags, version files and missing changelog entries. It signs one APK, embeds it in both installers on native runners and publishes the three files and checksums with the matching changelog notes. The [checks workflow](.github/workflows/checks.yml) runs on pull requests and pushes to main without signing credentials.
+
+For maintainers of a fork, configure two Actions secrets before tagging. `ANDROID_KEYSTORE_BASE64` holds a base64-encoded PKCS12 keystore with alias `swipe-backup`. `ANDROID_KEYSTORE_PASSWORD` is the shared store and key password. Keep an offline backup of the original signing key and password. The release job stops when either secret is missing.
+
+## Contributing
+
+- Keep credentials, local SDK paths, personal media and generated installers out of Git. Redact QR codes, session PINs, addresses and personal filenames in issue reports.
+- Test on a spare folder with expendable media. Include a portrait photo, a panorama and a video. Confirm playback never advances the deck and a wrong checksum leaves the original intact.
+- The project license is undecided. Manrope is bundled locally under the [SIL Open Font License](mobile/public/Manrope-LICENSE.txt).

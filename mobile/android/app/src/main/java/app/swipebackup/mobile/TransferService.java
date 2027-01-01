@@ -72,7 +72,7 @@ public final class TransferService extends Service {
         } catch (IOException e) {
             return "Could not finish the transfer. Check Wi-Fi and the PC folder before retrying.";
         } catch (JSONException e) {
-            return "The PC did not confirm the exact file size.";
+            return "The PC did not confirm the file size and checksum. Check the PC copy before retrying.";
         } catch (SecurityException | UnsupportedOperationException e) {
             return "Allow original media access in Android settings.";
         } catch (RuntimeException e) {

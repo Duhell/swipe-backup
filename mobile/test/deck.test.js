@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
+import { videoTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
 
 test('taps, short drags and vertical scrolling cannot send a file', () => {
   assert.equal(direction(0, 0, 320), null)
@@ -37,4 +37,12 @@ test('manual removal freezes only the verified items seen at confirmation', () =
   jobs[0].state = 'saved'
   assert.deepEqual(confirmed, [1, 3])
   assert.deepEqual(verifiedIds(jobs, 2), [0, 1])
+})
+
+test('only a tap on a video opens playback', () => {
+  assert.equal(videoTap(1, 2, true), true)
+  assert.equal(videoTap(1, 2, false), false)
+  assert.equal(videoTap(7, 8, true), false)
+  assert.equal(videoTap(-145, 5, true), false)
+  assert.equal(videoTap(145, 5, true), false)
 })

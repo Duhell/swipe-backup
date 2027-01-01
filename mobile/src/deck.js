@@ -22,3 +22,8 @@ export function transferLabel({ queued, failed, saved, progress, active }) {
   if (saved) return `Queue · ${saved}`
   return 'Queue'
 }
+
+// A small tap can play a video. A cancelled swipe always leaves it alone.
+export function videoTap(dx, dy, video) {
+  return !!video && Math.hypot(dx, dy) < 10
+}

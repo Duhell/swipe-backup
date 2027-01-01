@@ -11,6 +11,8 @@ import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicLong;
@@ -82,8 +84,19 @@ final class Receiver {
         HttpURLConnection http = connect("pair");
         try {
             requireStatus(http, 204);
+            if (!"sha256".equals(http.getHeaderField("X-Swipe-Checksum"))) {
+                throw new Rejected("Update Swipe Backup on the PC to verify file contents, then pair again.");
+            }
         } finally {
             http.disconnect();
+        }
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
 
@@ -105,6 +118,7 @@ final class Receiver {
             http.setRequestProperty("X-Modified-Ms", Long.toString(modified));
             http.setFixedLengthStreamingMode(size);
             http.setDoOutput(true);
+            MessageDigest digest = sha256();
             long sent = 0;
             long last = 0;
             byte[] buffer = new byte[128 * 1024];
@@ -113,6 +127,7 @@ final class Receiver {
                 while ((count = source.read(buffer)) != -1) {
                     if (sent + count > size) throw new Rejected("The file changed. Refresh your library.");
                     out.write(buffer, 0, count);
+                    digest.update(buffer, 0, count);
                     sent += count;
                     long now = SystemClock.elapsedRealtime();
                     lastWrite.set(now);
@@ -132,10 +147,8 @@ final class Receiver {
                     receipt.write(buffer, 0, count);
                 }
                 JSONObject result = new JSONObject(receipt.toString(StandardCharsets.UTF_8.name()));
-                Object bytes = result.get("bytes");
-                if (!Boolean.TRUE.equals(result.get("saved")) ||
-                        !(bytes instanceof Long || bytes instanceof Integer) ||
-                        ((Number) bytes).longValue() != size) {
+                if (!Receipt.matches(result.get("saved"), result.get("bytes"), result.get("sha256"),
+                        size, digest.digest())) {
                     throw new JSONException("Invalid receipt");
                 }
             }

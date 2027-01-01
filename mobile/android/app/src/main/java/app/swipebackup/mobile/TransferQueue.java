@@ -21,16 +21,22 @@ final class TransferQueue extends SQLiteOpenHelper {
         return instance;
     }
 
-    private TransferQueue(Context context) { super(context, "transfers.db", null, 1); }
+    private TransferQueue(Context context) { super(context, "transfers.db", null, 2); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, media TEXT UNIQUE NOT NULL,"
                 + " uri TEXT NOT NULL, name TEXT NOT NULL, pc TEXT NOT NULL, auto INTEGER NOT NULL,"
-                + " state TEXT NOT NULL DEFAULT 'queued', error TEXT)");
+                + " state TEXT NOT NULL DEFAULT 'queued', error TEXT, legacy INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE INDEX job_counts ON jobs(state,auto,legacy)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int before, int after) {
-        throw new IllegalStateException("Unsupported transfer database version");
+        if (before < 2) {
+            // Old receipts verified size only. Never auto-delete those originals after an upgrade.
+            db.execSQL("ALTER TABLE jobs ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("CREATE INDEX job_counts ON jobs(state,auto,legacy)");
+            db.execSQL("UPDATE jobs SET auto=0,legacy=1 WHERE state='saved'");
+        }
     }
 
     static final class Job {
@@ -113,25 +119,31 @@ final class TransferQueue extends SQLiteOpenHelper {
     }
 
     JSObject snapshot(boolean details) {
-        int queued = 0, failed = 0, saved = 0, automatic = 0;
+        // The deck only needs counts. Keep names and full rows off the bridge until Queue is open.
+        int queued = 0, failed = 0, saved = 0, automatic = 0, legacy = 0;
         JSONArray items = new JSONArray();
-        try (Cursor rows = getReadableDatabase().rawQuery(
-                "SELECT id,name,state,error,auto,pc FROM jobs ORDER BY id", null)) {
+        String query = details
+                ? "SELECT state,auto,legacy,1,id,name,error,pc FROM jobs ORDER BY id"
+                : "SELECT state,auto,legacy,COUNT(*) FROM jobs GROUP BY state,auto,legacy";
+        try (Cursor rows = getReadableDatabase().rawQuery(query, null)) {
             while (rows.moveToNext()) {
-                String state = rows.getString(2);
-                if ("queued".equals(state)) queued++;
-                if ("failed".equals(state)) failed++;
+                String state = rows.getString(0);
+                int count = rows.getInt(3);
+                if ("queued".equals(state)) queued += count;
+                if ("failed".equals(state)) failed += count;
                 if ("saved".equals(state)) {
-                    saved++;
-                    if (rows.getInt(4) == 1) automatic++;
+                    saved += count;
+                    if (rows.getInt(1) == 1) automatic += count;
+                    if (rows.getInt(2) == 1) legacy += count;
                 }
-                if (details) items.put(new JSObject().put("id", rows.getLong(0))
-                        .put("name", rows.getString(1)).put("state", state)
-                        .put("error", rows.getString(3)).put("pc", rows.getString(5)));
+                if (details) items.put(new JSObject().put("id", rows.getLong(4))
+                        .put("name", rows.getString(5)).put("state", state)
+                        .put("error", rows.getString(6)).put("pc", rows.getString(7))
+                        .put("legacy", rows.getInt(2) == 1));
             }
         }
         return new JSObject().put("queued", queued).put("failed", failed).put("saved", saved)
-                .put("automatic", automatic).put("items", items)
+                .put("automatic", automatic).put("legacy", legacy).put("items", items)
                 .put("progress", TransferService.progress).put("active", TransferService.activeId);
     }
 }

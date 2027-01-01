@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
+import { videoTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
 import Icon from './Icon.vue'
 import icon from './icon.png'
 
@@ -18,7 +18,13 @@ const error = ref('')
 const denied = ref(false)
 const delta = ref(0)
 const dragging = ref(false)
-const queue = ref({ items: [] })
+const playing = ref(false)
+const queue = ref({ items: [], saved: 0, queued: 0, failed: 0 })
+const native = Capacitor.isNativePlatform()
+const retryable = computed(() => queue.value.items.some(job => job.state === 'failed' && job.pc === status.value.address))
+const hasLegacy = ref(false)
+const photos = computed(() => cards.value.slice(0, 3))
+const exitDirection = new Map()
 const dialog = ref('')
 const selection = ref([])
 const cleaning = ref(false)
@@ -34,6 +40,8 @@ function message(text) {
 
 function navigate(page) {
   error.value = notice.value = ''
+  dragging.value = false
+  delta.value = 0
   screen.value = page
   if (page === 'queue') poll()
 }
@@ -53,6 +61,7 @@ async function refresh(request = false) {
     const previous = new Map(cards.value.map(item => [item.key, item]))
     cards.value = (await phone.list()).items.map(item => previous.get(item.key) || item)
     if (['start', 'permission'].includes(screen.value)) screen.value = 'deck'
+    return true
   } catch (e) {
     error.value = e.message
     screen.value = 'permission'
@@ -85,15 +94,15 @@ async function pair() {
     navigate(status.value.access ? 'deck' : 'permission')
     busy.value = false
     if (status.value.access) await refresh()
-    message('PC paired')
+    if (!error.value) message('PC paired')
   } catch (e) {
     error.value = e.message
   } finally { busy.value = false }
 }
 
 // Only cache previews for the visible card and the next two.
-watch(card, () => {
-  for (const item of cards.value.slice(0, 3)) {
+watch(photos, items => {
+  for (const item of items) {
     if (item.preview || item.loading) continue
     item.loading = true
     phone.preview({ key: item.key }).then(result => {
@@ -103,12 +112,13 @@ watch(card, () => {
 })
 
 async function decide(action) {
-  if (!card.value || busy.value || screen.value !== 'deck') return
+  if (!card.value || playing.value || busy.value || dialog.value || screen.value !== 'deck') return
   if (action === 'move' && !status.value.address) return showPair()
   const item = card.value
   if (!item.preview && !item.missing) return
   lastSwipe = Date.now()
   error.value = ''
+  if (cards.value.length > 1) exitDirection.set(item.key, action === 'move' ? 1 : -1)
   cards.value.shift()
   try {
     await phone.review({ key: item.key, backup: action === 'move' })
@@ -121,16 +131,36 @@ async function decide(action) {
   if (!cards.value.length) await refresh()
 }
 
+// Advance the deck immediately while the previous card finishes its animation.
+function leave(element, done) {
+  const key = element.dataset.key
+  const sign = exitDirection.get(key)
+  exitDirection.delete(key)
+  if (!sign || matchMedia('(prefers-reduced-motion: reduce)').matches) return done()
+  element.style.zIndex = 3
+  element.setAttribute('aria-hidden', 'true')
+  const motion = element.animate([
+    { transform: element.style.transform },
+    { transform: 'translateX(' + sign * 115 + '%) rotate(' + sign * 9 + 'deg)' }
+  ], { duration: 165, easing: 'cubic-bezier(.22,.72,.4,1)' })
+  motion.onfinish = motion.oncancel = done
+}
+
 async function poll() {
   if (polling || document.hidden) return
   polling = true
   try {
-    const snapshot = await phone.transfers({ details: screen.value === 'queue' })
+    // A tab change during a native query can otherwise replace visible rows with counts.
+    let details, snapshot
+    do {
+      details = screen.value === 'queue'
+      snapshot = await phone.transfers({ details })
+    } while (details !== (screen.value === 'queue') && !document.hidden)
     queue.value = snapshot
     if (shouldClean({
       enabled: status.value.auto, automatic: snapshot.automatic, hidden: document.hidden,
       dragging: dragging.value, idle: !busy.value && Date.now() - lastSwipe > 750 && screen.value === 'deck',
-      confirming: cleaning.value || !!dialog.value
+      confirming: playing.value || cleaning.value || !!dialog.value
     })) await cleanup(true)
   } catch (e) {
     error.value = e.message
@@ -154,6 +184,8 @@ async function cleanup(automatic) {
 
 function reviewSaved(action) {
   selection.value = verifiedIds(queue.value.items, action === 'delete' ? 100 : Infinity)
+  const confirmed = new Set(selection.value)
+  hasLegacy.value = queue.value.items.some(job => job.legacy && confirmed.has(job.id))
   if (selection.value.length) dialog.value = action
 }
 
@@ -180,8 +212,21 @@ async function queueAction(id) {
   } catch (e) { error.value = e.message }
 }
 
+async function play() {
+  if (!card.value?.video || playing.value || busy.value || dialog.value) return
+  playing.value = true
+  error.value = ''
+  try {
+    await phone.play({ key: card.value.key })
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    playing.value = false
+  }
+}
+
 function start(event) {
-  if (!event.isPrimary || busy.value || !card.value) return
+  if (!event.isPrimary || playing.value || busy.value || !card.value) return
   event.currentTarget.setPointerCapture(event.pointerId)
   pointer = { x: event.clientX, y: event.clientY, key: card.value.key }
   dragging.value = true
@@ -194,8 +239,11 @@ function finish(event) {
   dragging.value = false
   delta.value = 0
   if (event.type === 'pointerup' && pointer.key === card.value?.key) {
-    const action = direction(event.clientX - pointer.x, event.clientY - pointer.y, event.currentTarget.clientWidth)
+    const dx = event.clientX - pointer.x
+    const dy = event.clientY - pointer.y
+    const action = direction(dx, dy, event.currentTarget.clientWidth)
     if (action) decide(action)
+    else if (videoTap(dx, dy, card.value.video)) play()
   }
 }
 function visibility() {
@@ -206,7 +254,7 @@ function visibility() {
 }
 
 onMounted(async () => {
-  if (!Capacitor.isNativePlatform()) return
+  if (!native) return
   document.addEventListener('visibilitychange', visibility)
   await refresh()
   pairLink = await phone.addListener('pairLink', showPair)
@@ -223,34 +271,34 @@ onUnmounted(() => {
 
 <template>
   <main>
-    <header>
-      <img :src="icon" width="34" height="34" alt="">
+    <header v-if="screen !== 'start'">
+      <img :src="icon" width="31" height="31" alt="">
       <h1>Swipe Backup</h1>
-      <button v-if="status.access && screen !== 'pair'" class="pair-link" @click="showPair()">
+      <button v-if="status.access && screen !== 'pair'" class="pair-link" :class="{ connected: status.address }" @click="showPair()">
         <Icon name="pc"/>{{ status.address ? 'Paired' : 'Pair PC' }}
       </button>
     </header>
     <p v-if="error" role="alert" @click="error = ''">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
 
-    <section v-if="screen === 'start'" class="intro">
-      <q-spinner v-if="Capacitor.isNativePlatform()" color="primary" size="36px" />
-      <p v-else>Open Swipe Backup on Android to review your library.</p>
+    <section v-if="screen === 'start'" class="intro startup">
+      <div class="mark" :class="{ loading: native }"><img :src="icon" width="68" height="68" alt=""></div>
+      <h1>Swipe Backup</h1>
+      <p role="status">{{ native ? 'Opening your library…' : 'Open the Android app to review your photos and videos.' }}</p>
     </section>
 
     <section v-else-if="screen === 'permission'" class="intro">
-      <div class="hero">
-        <img :src="icon" width="68" height="68" alt="">
-        <h2>Make room for more</h2>
-        <p>Swipe through your camera roll while your backups run in the background.</p>
-      </div>
+      <div class="mark"><Icon name="deck"/></div>
+      <h2>Make room for more</h2>
+      <p>Swipe left to keep a photo or video. Swipe right to back it up to your PC.</p>
       <b v-if="status.address">Paired with {{ status.address }}</b>
-      <p>Allow access to preview photos and videos and preserve original metadata, including location.</p>
+      <p>Allow access to preview your library and copy original files, including location metadata.</p>
       <q-btn unelevated color="primary" no-caps :loading="busy" label="Choose photos and videos" @click="refresh(true)" />
       <q-btn v-if="denied || error" flat no-caps label="Open app settings" @click="phone.settings()" />
     </section>
 
     <form v-else-if="screen === 'pair'" @submit.prevent="pair">
+      <div class="mark"><Icon name="pc"/></div>
       <h2>Pair your PC</h2>
       <p>Check the details in Swipe Backup on your PC. Use trusted Wi-Fi only. Transfers are unencrypted.</p>
       <q-input v-model="address" outlined label="PC address" placeholder="192.168.1.10:47821"
@@ -263,24 +311,30 @@ onUnmounted(() => {
 
     <section v-else-if="screen === 'deck'" class="deck">
       <template v-if="card">
-        <div class="meta">
-          <div><h2>{{ date.format(card.modified) }}</h2><bdi>{{ card.name }}</bdi></div>
-          <small><Icon :name="card.video ? 'video' : 'deck'"/>{{ size(card.bytes) }}</small>
-        </div>
-        <div class="stage" tabindex="0" aria-label="Swipe left to keep or right to back up"
+        <div class="stage" role="group" tabindex="0" aria-label="Swipe left to keep or right to back up"
             @keydown.left.prevent="decide('keep')" @keydown.right.prevent="decide('move')"
             @pointerdown="start" @pointermove="drag" @pointerup="finish" @pointercancel="finish">
-          <article v-for="(item, i) in cards.slice(0,2)" :key="item.key"
-              :class="{ dragging: dragging && !i, behind: i }" :aria-hidden="!!i"
-              :style="i ? {} : { transform: 'translateX('+delta+'px) rotate('+delta/42+'deg)' }">
-            <template v-if="item.preview">
-              <img class="wash" :src="item.preview" alt="">
-              <img :src="item.preview" :alt="item.name" draggable="false">
-            </template>
-            <span v-else-if="item.missing">Preview unavailable</span>
-            <q-spinner v-else size="32px" />
-            <strong v-if="!i && Math.abs(delta)>32">{{ delta > 0 ? 'Back up' : 'Keep' }}</strong>
-          </article>
+          <TransitionGroup :css="false" @leave="leave">
+            <article v-for="(item, i) in photos.slice(0,2)" :key="item.key" :data-key="item.key"
+                :class="{ dragging: dragging && !i, behind: i }" :aria-hidden="!!i"
+                :style="i ? {} : { transform: 'translateX('+delta+'px) rotate('+delta/42+'deg)' }">
+              <div class="media">
+                <img v-if="item.preview" :src="item.preview" :alt="item.name" draggable="false">
+                <span v-else-if="item.missing && !item.video">Preview unavailable</span>
+                <div v-else-if="!item.video" class="mark loading" aria-label="Loading preview"><Icon name="deck"/></div>
+                <button v-if="!i && item.video" class="play" aria-label="Play video" @click.stop="play">
+                  <Icon name="play"/>
+                </button>
+              </div>
+              <div class="meta">
+                <div><h2>{{ date.format(item.modified) }}</h2><bdi>{{ item.name }}</bdi></div>
+                <small><Icon :name="item.video ? 'video' : 'deck'"/>{{ size(item.bytes) }}</small>
+              </div>
+              <strong v-if="!i && Math.abs(delta)>28" :class="delta > 0 ? 'move' : 'keep'">
+                <Icon :name="delta > 0 ? 'pc' : 'deck'"/>{{ delta > 0 ? 'Back up' : 'Keep' }}
+              </strong>
+            </article>
+          </TransitionGroup>
         </div>
         <div class="hints"><span><Icon name="left"/> Swipe left to keep</span><span>Right to back up <Icon name="right"/></span></div>
       </template>
@@ -300,7 +354,7 @@ onUnmounted(() => {
       <div class="panel">
         <button class="rowlink" @click="showPair()"><Icon name="pc"/><span>Backup PC<small>{{ status.address || 'Pair this phone' }}</small></span><Icon name="next"/></button>
         <button class="rowlink" @click="refresh(true)"><Icon name="deck"/><span>Photo access<small>{{ status.limited ? 'Selected photos and videos' : 'All photos and videos' }}</small></span><Icon name="next"/></button>
-        <button class="rowlink" @click="refresh().then(() => message('Library refreshed'))"><Icon name="refresh"/>Refresh library</button>
+        <button class="rowlink" @click="refresh().then(ok => ok && message('Library refreshed'))"><Icon name="refresh"/>Refresh library</button>
       </div>
       <h3>After backup</h3>
       <div class="panel">
@@ -315,22 +369,24 @@ onUnmounted(() => {
 
     <section v-else class="page">
       <h2>Backup queue</h2>
-      <p>{{ queue.queued }} pending · {{ queue.saved }} verified · {{ queue.failed }} failed</p>
+      <p>{{ queue.queued }} pending · {{ queue.saved }} saved · {{ queue.failed }} failed</p>
       <div class="panel" v-if="queue.saved">
-        <h3>Verified on PC</h3>
+        <h3>Saved on PC</h3>
+        <p v-if="queue.legacy" class="warning">Earlier backups marked “Size only” have no checksum. Check those copies on your PC before removing originals.</p>
         <p>{{ queue.saved }} {{ queue.saved === 1 ? 'original is' : 'originals are' }} still on your phone.</p>
         <div class="tools">
-          <q-btn no-caps unelevated color="primary" :label="queue.saved > 100 ? 'Remove first 100' : 'Remove originals'" @click="reviewSaved('delete')" />
-          <q-btn no-caps flat label="Keep copies" @click="reviewSaved('keep')" />
+          <q-btn no-caps outline color="negative" :label="queue.saved > 100 ? 'Remove first 100' : 'Remove originals'" @click="reviewSaved('delete')" />
+          <q-btn no-caps flat color="primary" label="Keep copies" @click="reviewSaved('keep')" />
         </div>
       </div>
-      <q-btn v-if="queue.failed" no-caps outline color="primary" label="Retry failed on paired PC" @click="queueAction()" />
-      <div v-if="!queue.items.length" class="empty">
+      <p v-if="queue.failed && !retryable">Pair with the original PC to retry these backups.</p>
+      <q-btn v-if="retryable" no-caps outline color="primary" label="Retry failed on paired PC" @click="queueAction()" />
+      <div v-if="!queue.items.length && !queue.queued && !queue.failed && !queue.saved" class="empty">
         <Icon name="queue"/><h3>Queue is empty</h3><p>Swipe right on a photo or video to back it up.</p>
       </div>
       <div class="job" v-for="job in queue.items" :key="job.id">
         <div><bdi>{{ job.name }}</bdi><small>{{ job.pc }}</small></div>
-        <span>{{ job.id === queue.active ? queue.progress+'%' : {saved:'Verified',queued:'Waiting',failed:'Failed'}[job.state] }}</span>
+        <span class="job-status" :class="job.legacy ? 'legacy' : job.state">{{ job.legacy ? 'Size only' : job.id === queue.active ? queue.progress+'%' : {saved:'Verified',queued:'Waiting',failed:'Failed'}[job.state] }}</span>
         <q-linear-progress v-if="job.id === queue.active" :value="queue.progress/100" />
         <template v-if="job.error"><p>{{ job.error }} Original kept.</p>
           <q-btn flat no-caps label="Dismiss" @click="queueAction(job.id)" />
@@ -340,8 +396,8 @@ onUnmounted(() => {
     <nav v-if="['deck','queue','settings'].includes(screen)">
       <button v-for="page in ['deck','queue','settings']" :key="page" @click="navigate(page)"
            :aria-current="screen === page ? 'page' : undefined">
-        <Icon :name="page"/>
-        {{ page === 'deck' ? 'Review' : page === 'queue' ? queueLabel : 'Settings' }}
+        <span class="nav-icon"><Icon :name="page"/></span>
+        <span>{{ page === 'deck' ? 'Review' : page === 'queue' ? queueLabel : 'Settings' }}</span>
       </button>
     </nav>
 
@@ -349,17 +405,18 @@ onUnmounted(() => {
       <div class="confirm">
         <template v-if="dialog === 'enable'">
           <h3>Delete after verification?</h3>
-          <p>For new right swipes, permanently delete the phone original after the PC confirms the exact file size. Allow media management in Android settings to skip individual prompts.</p>
+          <p>For new right swipes, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
           <p>Only use this on trusted Wi-Fi. Backups are unencrypted.</p>
         </template>
         <template v-else-if="dialog === 'delete'">
           <h3>Remove {{ selection.length }} originals?</h3>
-          <p>This permanently deletes the verified files from your phone. Your PC copies stay in the backup folder.</p>
+          <p v-if="hasLegacy" class="warning">Some older copies were checked by size only. Check them on your PC first.</p>
+          <p>This permanently deletes the selected files from your phone. Your PC copies stay in the backup folder.</p>
         </template>
-        <template v-else><h3>Keep copies on this phone?</h3><p>Clear {{ selection.length }} verified backups from the list without deleting any files.</p></template>
+        <template v-else><h3>Keep copies on this phone?</h3><p>Clear {{ selection.length }} saved backups from the list without deleting any files.</p></template>
         <div class="tools">
           <q-btn flat no-caps label="Cancel" @click="dialog = ''"/>
-          <q-btn unelevated no-caps color="primary" :label="dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>
+          <q-btn unelevated no-caps :color="dialog === 'delete' ? 'negative' : 'primary'" :label="dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>
         </div>
       </div>
     </q-dialog>

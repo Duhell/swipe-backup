@@ -25,3 +25,7 @@ keystore.properties
 google-services.json
 .idea/
 .DS_Store
+
+/dist-release/
+*.pfx
+*.p8

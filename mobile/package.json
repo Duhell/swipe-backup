@@ -1,7 +1,7 @@
 {
   "name": "swipe-backup-mobile",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
   "dependencies": {
     "@capacitor/android": "^8.7.2",
     "@capacitor/core": "^8.7.2",
+    "@fontsource-variable/manrope": "^6.0.1",
     "quasar": "^2.37.0",
     "vue": "^3.5.49"
   },
