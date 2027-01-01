@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { videoTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
+import { advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
 
 test('taps, short drags and vertical scrolling cannot send a file', () => {
   assert.equal(direction(0, 0, 320), null)
@@ -39,10 +39,65 @@ test('manual removal freezes only the verified items seen at confirmation', () =
   assert.deepEqual(verifiedIds(jobs, 2), [0, 1])
 })
 
-test('only a tap on a video opens playback', () => {
-  assert.equal(videoTap(1, 2, true), true)
-  assert.equal(videoTap(1, 2, false), false)
-  assert.equal(videoTap(7, 8, true), false)
-  assert.equal(videoTap(-145, 5, true), false)
-  assert.equal(videoTap(145, 5, true), false)
+test('tap opens media but a drag cannot open the viewer', () => {
+  assert.equal(mediaTap(1, 2), true)
+  assert.equal(mediaTap(7, 8), false)
+  assert.equal(mediaTap(-145, 5), false)
+  assert.equal(mediaTap(145, 5), false)
+  assert.equal(mediaTap(0, 50), false)
+})
+
+test('down requires deliberate vertical movement and rejects diagonals and upward flicks', () => {
+  assert.equal(direction(4, 85, 360), 'rewind')
+  assert.equal(direction(0, 44, 360), null)
+  assert.equal(direction(0, -115, 360), null)
+  assert.equal(direction(97, 98, 360), null)
+  assert.equal(direction(98, 97, 360), null)
+  assert.equal(direction(8, 105, 800), 'rewind')
+})
+
+function review(keys) {
+  return { cards: Array.from(keys, key => ({ key })), skipped: [], cursor: -1 }
+}
+
+test('rewind D, C and B, queue only B, then resume at E', () => {
+  const deck = review('ABCDE')
+  for (const key of 'ABCD') assert.equal(advance(deck, 'keep').key, key)
+  for (const key of 'DCB') {
+    assert.ok(rewind(deck))
+    assert.equal(currentCard(deck).key, key)
+  }
+  assert.equal(advance(deck, 'move').key, 'B')
+  assert.equal(currentCard(deck).key, 'E')
+  assert.deepEqual(deck.skipped.map(item => item.key), ['D', 'C', 'A'])
+})
+
+test('returning from rewind preserves skips and never replays a queued item', () => {
+  const deck = review('ABC')
+  assert.equal(rewind(deck), false)
+  advance(deck, 'keep')
+  advance(deck, 'move')
+  assert.ok(rewind(deck))
+  assert.equal(currentCard(deck).key, 'A')
+  assert.equal(rewind(deck), false)
+  assert.equal(advance(deck, 'keep'), undefined)
+  assert.equal(currentCard(deck).key, 'C')
+  assert.equal(deck.skipped.length, 1)
+})
+
+test('last 50 skips work after a page refill and on the empty deck', () => {
+  const deck = review(Array.from({length: 50}, (_, i) => i))
+  while (deck.cards.length) advance(deck, 'keep')
+  deck.cards = [{key: 50}, {key: 51}]
+  advance(deck, 'keep')
+  advance(deck, 'move')
+  assert.equal(currentCard(deck), undefined)
+  for (let i = 50; i >= 1; i--) {
+    assert.ok(rewind(deck))
+    assert.equal(currentCard(deck).key, i)
+  }
+  assert.equal(rewind(deck), false)
+  assert.equal(advance(deck, 'move').key, 1)
+  assert.equal(currentCard(deck), undefined)
+  assert.equal(deck.skipped.length, 49)
 })

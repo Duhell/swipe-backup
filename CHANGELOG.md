@@ -2,6 +2,19 @@
 
 Each tagged version has a dated entry. The release workflow publishes the matching section as the GitHub release notes.
 
+## 0.5.0 - 2027-01-01
+
+### Review on Android
+
+- Swipe down to rewind through up to 50 recent skips, newest first. Swipe right to back up a recovered item or left to keep it. Either choice returns you to the original place in the deck. Rewind also works after the last card.
+- Tap a photo to view it fullscreen. Pinch or double-tap to zoom, drag to pan and use Back or Close to return to the same card. Tap a video to play it as before.
+- Swipe thresholds now give color and haptic feedback where supported. Recovered cards slide back into view. The app preloads upcoming previews and the previous skip.
+
+### Updating
+
+- Rewind starts tracking new skips after installation. Earlier review records do not identify which items were skipped. Queued and completed backups stay out of rewind.
+- Update the desktop receiver for the v0.5.0 QR download, or install the signed APK directly. The v0.4.0 desktop receiver remains compatible. Use trusted Wi-Fi for unencrypted transfers.
+
 ## 0.4.0 - 2027-01-01
 
 ### Upgrade

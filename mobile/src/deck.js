@@ -1,5 +1,7 @@
 export function direction(dx, dy, width) {
-  if (Math.abs(dx) < Math.max(54, width * 0.24) || Math.abs(dx) < Math.abs(dy)) return null
+  // A diagonal pull should never accidentally queue a file.
+  if (dy >= Math.min(90, Math.max(58, width * 0.18)) && dy > Math.abs(dx) * 1.5) return 'rewind'
+  if (Math.abs(dx) < Math.max(54, width * 0.24) || Math.abs(dx) < Math.abs(dy) * 1.2) return null
   return dx > 0 ? 'move' : 'keep'
 }
 
@@ -23,7 +25,34 @@ export function transferLabel({ queued, failed, saved, progress, active }) {
   return 'Queue'
 }
 
-// A small tap can play a video. A cancelled swipe always leaves it alone.
-export function videoTap(dx, dy, video) {
-  return !!video && Math.hypot(dx, dy) < 10
+export function mediaTap(dx, dy) {
+  return Math.hypot(dx, dy) < 10
+}
+
+// Rewind is a cursor over skipped items. The forward deck stays at the resume point.
+export function currentCard(deck) {
+  return deck.skipped[deck.cursor] ?? deck.cards[0]
+}
+
+export function rewind(deck) {
+  if (deck.cursor + 1 >= deck.skipped.length) return false
+  deck.cursor++
+  return true
+}
+
+export function advance(deck, action) {
+  const item = currentCard(deck)
+  if (!item || !['move', 'keep'].includes(action)) return
+  if (deck.cursor >= 0) {
+    if (action === 'move') deck.skipped.splice(deck.cursor, 1)
+    deck.cursor = -1
+    if (action === 'keep') return // Already marked as kept in the library.
+  } else {
+    deck.cards.shift()
+    if (action === 'keep') {
+      deck.skipped.unshift(item)
+      if (deck.skipped.length > 50) deck.skipped.pop()
+    }
+  }
+  return item
 }

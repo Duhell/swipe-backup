@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { videoTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
+import { advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
 import Icon from './Icon.vue'
 import icon from './icon.png'
 
@@ -9,8 +9,12 @@ const phone = registerPlugin('Backup')
 const status = ref({})
 const screen = ref('start')
 const busy = ref(false)
-const cards = ref([])
-const card = computed(() => cards.value[0])
+const deck = reactive({ cards: [], skipped: [], cursor: -1 })
+const card = computed(() => currentCard(deck))
+const canRewind = computed(() => deck.cursor + 1 < deck.skipped.length)
+const pull = ref(0)
+const intent = ref(null)
+const hint = computed(() => ({ keep: 'Keep', move: 'Back up', rewind: 'Rewind' })[intent.value])
 const address = ref('')
 const pin = ref('')
 const notice = ref('')
@@ -23,7 +27,10 @@ const queue = ref({ items: [], saved: 0, queued: 0, failed: 0 })
 const native = Capacitor.isNativePlatform()
 const retryable = computed(() => queue.value.items.some(job => job.state === 'failed' && job.pc === status.value.address))
 const hasLegacy = ref(false)
-const photos = computed(() => cards.value.slice(0, 3))
+const photos = computed(() => deck.cursor < 0
+  ? deck.cards.slice(0, 3)
+  : [card.value, ...deck.cards.slice(0, 2)])
+const previews = computed(() => [...photos.value, deck.skipped[deck.cursor + 1]].filter(Boolean))
 const exitDirection = new Map()
 const dialog = ref('')
 const selection = ref([])
@@ -40,8 +47,7 @@ function message(text) {
 
 function navigate(page) {
   error.value = notice.value = ''
-  dragging.value = false
-  delta.value = 0
+  resetDrag()
   screen.value = page
   if (page === 'queue') poll()
 }
@@ -55,11 +61,16 @@ async function refresh(request = false) {
     if (!status.value.access) {
       denied.value = request
       screen.value = 'permission'
-      cards.value = []
+      Object.assign(deck, { cards: [], skipped: [], cursor: -1 })
       return
     }
-    const previous = new Map(cards.value.map(item => [item.key, item]))
-    cards.value = (await phone.list()).items.map(item => previous.get(item.key) || item)
+    const recovered = deck.cursor >= 0 ? card.value?.key : null
+    const previous = new Map(previews.value.map(item => [item.key, item]))
+    const { items, skipped } = await phone.list()
+    const reuse = item => previous.get(item.key) || item
+    deck.cards = items.map(reuse)
+    deck.skipped = skipped.map(reuse)
+    deck.cursor = skipped.findIndex(item => item.key === recovered)
     if (['start', 'permission'].includes(screen.value)) screen.value = 'deck'
     return true
   } catch (e) {
@@ -100,16 +111,33 @@ async function pair() {
   } finally { busy.value = false }
 }
 
-// Only cache previews for the visible card and the next two.
-watch(photos, items => {
+// Predecode the next cards and the previous skip. Keep only metadata for older skips.
+watch(previews, (items, previous) => {
+  for (const item of previous) {
+    if (!items.includes(item)) delete item.preview
+  }
   for (const item of items) {
     if (item.preview || item.loading) continue
     item.loading = true
-    phone.preview({ key: item.key }).then(result => {
-      item.preview = result.url
+    phone.preview({ key: item.key }).then(async result => {
+      if (!previews.value.includes(item)) return
+      const image = new Image()
+      image.src = result.url
+      await image.decode()
+      if (previews.value.includes(item)) {
+        item.preview = result.url
+        item.missing = false
+      }
     }).catch(() => { item.missing = true }).finally(() => { item.loading = false })
   }
 })
+
+function goBack() {
+  if (busy.value || playing.value || dialog.value || screen.value !== 'deck') return
+  lastSwipe = Date.now()
+  error.value = notice.value = ''
+  if (!rewind(deck)) message(deck.cursor < 0 ? 'No skipped items yet' : 'Oldest available skip')
+}
 
 async function decide(action) {
   if (!card.value || playing.value || busy.value || dialog.value || screen.value !== 'deck') return
@@ -117,9 +145,10 @@ async function decide(action) {
   const item = card.value
   if (!item.preview && !item.missing) return
   lastSwipe = Date.now()
-  error.value = ''
-  if (cards.value.length > 1) exitDirection.set(item.key, action === 'move' ? 1 : -1)
-  cards.value.shift()
+  error.value = notice.value = ''
+  const reviewed = advance(deck, action)
+  if (card.value) exitDirection.set(item.key, action === 'move' ? 1 : -1)
+  if (!reviewed) return
   try {
     await phone.review({ key: item.key, backup: action === 'move' })
     if (action === 'move') poll()
@@ -128,7 +157,7 @@ async function decide(action) {
     error.value = e.message
     return
   }
-  if (!cards.value.length) await refresh()
+  if (!deck.cards.length) await refresh()
 }
 
 // Advance the deck immediately while the previous card finishes its animation.
@@ -212,12 +241,12 @@ async function queueAction(id) {
   } catch (e) { error.value = e.message }
 }
 
-async function play() {
-  if (!card.value?.video || playing.value || busy.value || dialog.value) return
+async function openMedia() {
+  if (!card.value || playing.value || busy.value || dialog.value) return
   playing.value = true
   error.value = ''
   try {
-    await phone.play({ key: card.value.key })
+    await phone.openMedia({ key: card.value.key })
   } catch (e) {
     error.value = e.message
   } finally {
@@ -225,32 +254,54 @@ async function play() {
   }
 }
 
+function resetDrag() {
+  dragging.value = false
+  delta.value = pull.value = 0
+  intent.value = null
+  pointer = null
+}
+
 function start(event) {
-  if (!event.isPrimary || playing.value || busy.value || !card.value) return
+  if (!event.isPrimary) return resetDrag()
+  if (playing.value || busy.value || dialog.value) return
+  if (!card.value && event.target.closest('button')) return
   event.currentTarget.setPointerCapture(event.pointerId)
-  pointer = { x: event.clientX, y: event.clientY, key: card.value.key }
+  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, key: card.value?.key }
   dragging.value = true
 }
+
 function drag(event) {
-  if (dragging.value && event.isPrimary) delta.value = event.clientX - pointer.x
-}
-function finish(event) {
-  if (!dragging.value || !event.isPrimary) return
-  dragging.value = false
-  delta.value = 0
-  if (event.type === 'pointerup' && pointer.key === card.value?.key) {
-    const dx = event.clientX - pointer.x
-    const dy = event.clientY - pointer.y
-    const action = direction(dx, dy, event.currentTarget.clientWidth)
-    if (action) decide(action)
-    else if (videoTap(dx, dy, card.value.video)) play()
+  if (event.pointerId !== pointer?.id) return
+  const dx = event.clientX - pointer.x
+  const dy = event.clientY - pointer.y
+  const vertical = Math.abs(dy) > Math.abs(dx)
+  delta.value = vertical ? 0 : dx
+  pull.value = vertical ? Math.min(64, Math.max(0, dy * .4)) : 0
+  const action = direction(dx, dy, event.currentTarget.clientWidth)
+  const ready = action === 'rewind' ? canRewind.value : card.value?.preview || card.value?.missing
+  intent.value = ready ? action : null
+  if (intent.value && !pointer.ticked) {
+    pointer.ticked = true
+    phone.threshold().catch(() => {}) // Optional, respects device haptics settings.
   }
 }
+
+function finish(event) {
+  if (event.pointerId !== pointer?.id) return
+  const { x, y, key } = pointer
+  resetDrag()
+  if (event.type !== 'pointerup' || key !== card.value?.key) return
+  const dx = event.clientX - x
+  const dy = event.clientY - y
+  const action = direction(dx, dy, event.currentTarget.clientWidth)
+  if (action === 'rewind') goBack()
+  else if (action) decide(action)
+  else if (mediaTap(dx, dy)) openMedia()
+}
+
 function visibility() {
-  if (document.hidden) {
-    dragging.value = false
-    delta.value = 0
-  } else if (screen.value !== 'pair' && !cleaning.value) refresh()
+  if (document.hidden) resetDrag()
+  else if (screen.value !== 'pair' && !cleaning.value) refresh()
 }
 
 onMounted(async () => {
@@ -290,7 +341,7 @@ onUnmounted(() => {
     <section v-else-if="screen === 'permission'" class="intro">
       <div class="mark"><Icon name="deck"/></div>
       <h2>Make room for more</h2>
-      <p>Swipe left to keep a photo or video. Swipe right to back it up to your PC.</p>
+      <p>Swipe left to keep a photo or video. Swipe right to back it up. Swipe down to revisit a skip.</p>
       <b v-if="status.address">Paired with {{ status.address }}</b>
       <p>Allow access to preview your library and copy original files, including location metadata.</p>
       <q-btn unelevated color="primary" no-caps :loading="busy" label="Choose photos and videos" @click="refresh(true)" />
@@ -311,39 +362,51 @@ onUnmounted(() => {
 
     <section v-else-if="screen === 'deck'" class="deck">
       <template v-if="card">
-        <div class="stage" role="group" tabindex="0" aria-label="Swipe left to keep or right to back up"
+        <div class="stage" role="group" tabindex="0" aria-label="Swipe left to keep, right to back up, down to rewind. Tap to open."
+            @keydown.down.prevent="goBack" @keydown.enter.self.prevent="openMedia"
             @keydown.left.prevent="decide('keep')" @keydown.right.prevent="decide('move')"
-            @pointerdown="start" @pointermove="drag" @pointerup="finish" @pointercancel="finish">
+            @pointerdown="start" @pointermove="drag" @pointerup="finish" @pointercancel="finish" @lostpointercapture="finish">
           <TransitionGroup :css="false" @leave="leave">
             <article v-for="(item, i) in photos.slice(0,2)" :key="item.key" :data-key="item.key"
-                :class="{ dragging: dragging && !i, behind: i }" :aria-hidden="!!i"
-                :style="i ? {} : { transform: 'translateX('+delta+'px) rotate('+delta/42+'deg)' }">
+                :class="[{ dragging: dragging && !i, behind: i, recovered: !i && deck.cursor >= 0 }, !i && intent]" :aria-hidden="!!i"
+                :style="i ? {} : { transform: 'translate('+delta+'px,'+pull+'px) rotate('+delta/42+'deg)' }">
               <div class="media">
                 <img v-if="item.preview" :src="item.preview" :alt="item.name" draggable="false">
                 <span v-else-if="item.missing && !item.video">Preview unavailable</span>
                 <div v-else-if="!item.video" class="mark loading" aria-label="Loading preview"><Icon name="deck"/></div>
-                <button v-if="!i && item.video" class="play" aria-label="Play video" @click.stop="play">
+                <button v-if="!i && item.video" class="play" aria-label="Play video" @click.stop="openMedia">
                   <Icon name="play"/>
                 </button>
               </div>
               <div class="meta">
                 <div><h2>{{ date.format(item.modified) }}</h2><bdi>{{ item.name }}</bdi></div>
-                <small><Icon :name="item.video ? 'video' : 'deck'"/>{{ size(item.bytes) }}</small>
+                <button v-if="!i && deck.cursor >= 0" class="resume" @pointerdown.stop @click.stop="decide('keep')">
+                  <Icon name="refresh"/> Resume
+                </button>
+                <small v-else><Icon :name="item.video ? 'video' : 'deck'"/>{{ size(item.bytes) }}</small>
               </div>
-              <strong v-if="!i && Math.abs(delta)>28" :class="delta > 0 ? 'move' : 'keep'">
-                <Icon :name="delta > 0 ? 'pc' : 'deck'"/>{{ delta > 0 ? 'Back up' : 'Keep' }}
+              <strong v-if="!i && intent" :class="intent">
+                <Icon :name="intent === 'rewind' ? 'down' : intent === 'move' ? 'pc' : 'deck'"/>{{ hint }}
               </strong>
             </article>
           </TransitionGroup>
         </div>
-        <div class="hints"><span><Icon name="left"/> Swipe left to keep</span><span>Right to back up <Icon name="right"/></span></div>
+        <div class="hints">
+          <span><Icon name="left"/>Keep</span>
+          <button :disabled="!canRewind" @click="goBack"><Icon name="down"/>Rewind</button>
+          <span>Back up<Icon name="right"/></span>
+        </div>
       </template>
-      <div v-else class="empty">
+      <div v-else class="empty end" @pointerdown="start" @pointermove="drag"
+           @pointerup="finish" @pointercancel="finish" @lostpointercapture="finish">
         <q-spinner v-if="busy" size="32px" />
         <template v-else>
           <Icon name="check"/>
           <h2>All caught up</h2>
           <p>{{ queue.queued ? 'Backups are still running.' : 'No more files to review.' }}</p>
+          <button v-if="canRewind" class="last-skip" :class="{ ready: intent }" @click="goBack">
+            <Icon name="down"/> Rewind last skip
+          </button>
           <q-btn flat no-caps label="Refresh library" @click="refresh()" />
         </template>
       </div>

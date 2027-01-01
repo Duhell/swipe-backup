@@ -1,6 +1,6 @@
 # Swipe Backup
 
-Review photos and videos on Android and back up selected originals to your own PC over trusted Wi-Fi. Swipe left to keep a file on the phone. Swipe right to queue a backup and keep reviewing. No cloud account is needed.
+Review photos and videos on Android and back up selected originals to your own PC over trusted Wi-Fi. Swipe left to keep a file on the phone. Swipe right to queue a backup. Swipe down to revisit a skipped file. No cloud account is needed.
 
 [Download the latest release](https://github.com/Duhell/swipe-backup/releases/latest) · [What's new](CHANGELOG.md) · [Build from source](#build-android)
 
@@ -25,7 +25,7 @@ Open the [release downloads](https://github.com/Duhell/swipe-backup/releases/lat
 
 Each release includes `SHA256SUMS`. On Linux, use `sha256sum --ignore-missing -c SHA256SUMS` in the download directory. On Windows, compare the output of `Get-FileHash .\Swipe-Backup-*.exe` with the matching entry.
 
-**Updating** — Upgrade the desktop first. Quit older receivers from the tray before launching the new version. Closing the window leaves the receiver running. Existing folder settings are retained. Android 0.4.0 requires SHA-256 support on the receiver. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
+**Updating** — Upgrade the desktop first. Quit older receivers from the tray before launching the new version. Closing the window leaves the receiver running. Existing folder settings are retained. Android 0.4.0 and later require SHA-256 support on the receiver. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
 
 **Previously installed a development build?** Android requires the same signing key for in-place updates. The public APK uses a separate release key. Finish pending backups and verify your copies before switching. Uninstalling a debug build clears pairing, queue and review history. Keep using builds signed by the same development key if you need to retain those records.
 
@@ -44,8 +44,16 @@ For a local build without a bundled APK, install the Android app separately. Pai
 1. Start the current desktop build. Quit older versions from the tray first so the pairing endpoint is available. Choose a backup folder.
 2. Install the Android APK. Allow access to the photos and videos you want to review. The app requests original media access to preserve embedded metadata, which can include location. Android 14 and newer can limit access to selected files.
 3. Pair by QR or tap **Pair PC** and enter the displayed IPv4 address including its port and six-digit PIN. To update the PIN after a receiver restart, use **Settings → Backup PC**.
-4. On **Review**, previews fit the entire frame. Tap a video to play it locally. Tap again for pause and seek controls. Close the player to return to the same card. Swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
+4. On **Review**, tap a photo to open it fullscreen. Pinch or double-tap to zoom and drag to pan. Tap once to hide or show the close control. Use Close or Android Back to return to the same photo. Tap a video to play it locally. Tap again for pause and seek controls. Close the player to return to the same card. Swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
 5. **Queue** shows progress, verified copies and failures. Transfers run one at a time in an Android data-sync foreground service, including while the app is minimized. Pending entries persist in SQLite and resume when the app reopens. Retry failures with the original PC paired. A lost receipt can leave a duplicate, so check the backup folder first.
+
+### Recover a skipped file
+
+Swipe **down** once per skipped item or tap **Rewind**. The app remembers up to 50 left swipes across restarts, including after you reach the end. Swipe right on the recovered item to queue it. Swipe left or tap **Resume** to leave it on the phone. Either way you return to your place in Review.
+
+For example, after skipping A, B, C and D, pull down three times to see D, C and B. Swipe right on B to back it up and resume at E. The other three stay skipped. Rewind never cancels a transfer or brings back a completed backup.
+
+Only skips made from v0.5.0 onward are recorded in order. Files that have changed, disappeared or lost access may no longer be available. A color cue and a short vibration on supported devices indicate a full swipe. Release before crossing the threshold to cancel.
 
 ### Removing originals
 
@@ -53,7 +61,7 @@ By default the app keeps verified originals on the phone. Open **Queue** to remo
 
 On Android 12 or newer, turn on **Settings → Delete automatically**, confirm and grant Android media management access. Only new right swipes qualify. The app requires HTTP 201, `saved: true`, the original byte count and a matching SHA-256 checksum. It then rechecks the original MediaStore identity and modification generation before asking Android to permanently delete it. Removals are grouped between swipes on the Review screen. If you minimize the app, return to Review to finish removals. Turning the switch off disarms pending automatic removals. System access can also be revoked in Android settings.
 
-The deck generates bounded, aspect-preserving previews from the original media for the current and next two files. It loads up to 50 unreviewed items and refills when exhausted. Clearing app data removes pairing, review history and the queue.
+The deck generates bounded, aspect-preserving previews from the original media for the current and next two files and the previous skip. It loads up to 50 unreviewed items and refills when exhausted. Clearing app data removes pairing, review history and the queue.
 
 ## Build Android
 
@@ -164,23 +172,23 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## Release a new version
 
-Start from a clean checkout on `main` with the latest release tag available. Replace `0.4.1` with the next version.
+Start from a clean checkout on `main` with the latest release tag available. Replace `0.5.1` with the next version.
 
 ```sh
 git fetch --tags
-node scripts/release.mjs prepare 0.4.1
+node scripts/release.mjs prepare 0.5.1
 git diff
 ```
 
 The script updates both package manifests and lockfiles, Rust and Tauri versions, Android version name and code, and drafts a dated [changelog](CHANGELOG.md) entry from commits since the current tag. Edit the draft into user-facing changes, review it and run the checks above. Then publish the version.
 
 ```sh
-node scripts/release.mjs notes v0.4.1
+node scripts/release.mjs notes v0.5.1
 git add CHANGELOG.md desktop mobile
-git commit -m "Release 0.4.1"
-git tag v0.4.1
+git commit -m "Release 0.5.1"
+git tag v0.5.1
 git push origin main
-git push origin v0.4.1
+git push origin v0.5.1
 ```
 
 The [release workflow](.github/workflows/release.yml) rejects mismatched tags, version files and missing changelog entries. It signs one APK, embeds it in both installers on native runners and publishes the three files and checksums with the matching changelog notes. The [checks workflow](.github/workflows/checks.yml) runs on pull requests and pushes to main without signing credentials.

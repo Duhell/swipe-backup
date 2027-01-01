@@ -64,7 +64,7 @@ public class BackupPlugin extends Plugin {
         player = bridge.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (playing == null) return;
             if (result.getResultCode() == PlayerActivity.UNSUPPORTED) {
-                playing.reject("Cannot play this video. Check the file format and media access.");
+                playing.reject("Cannot open this file. Check the file format and media access.");
             } else playing.resolve();
             playing = null;
         });
@@ -175,7 +175,7 @@ public class BackupPlugin extends Plugin {
     @PluginMethod
     public void list(PluginCall call) {
         try {
-            call.resolve(new JSObject().put("items", library.load()));
+            call.resolve(library.load());
         } catch (RuntimeException e) {
             call.reject("Could not read your library. Check media access in Settings.");
         }
@@ -193,22 +193,32 @@ public class BackupPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void play(PluginCall call) {
+    public void threshold(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            if (getActivity().hasWindowFocus()) {
+                bridge.getWebView().performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void openMedia(PluginCall call) {
         try {
             Library.Item item = library.current(call.getString("key"));
-            if (!item.video) { call.reject("Select a video to play."); return; }
+            Class<?> viewer = item.video ? PlayerActivity.class : PhotoActivity.class;
             getActivity().runOnUiThread(() -> {
-                if (playing != null) { call.reject("Video already open."); return; }
+                if (playing != null) { call.reject("Viewer already open."); return; }
                 playing = call;
                 try {
-                    player.launch(new Intent(getContext(), PlayerActivity.class).setData(item.uri));
+                    player.launch(new Intent(getContext(), viewer).setData(item.uri));
                 } catch (RuntimeException e) {
                     playing = null;
-                    call.reject("Could not open the video player.");
+                    call.reject("Could not open the viewer.");
                 }
             });
         } catch (RuntimeException e) {
-            call.reject("Video unavailable. Refresh your library.");
+            call.reject("File unavailable. Refresh your library.");
         }
     }
 
@@ -235,7 +245,7 @@ public class BackupPlugin extends Plugin {
                 if (pc.isEmpty()) { call.reject("Pair your PC first."); return; }
                 queue.enqueue(item, pc, automatic());
             }
-            library.mark(key, true);
+            library.mark(key, backup);
             if (backup) startTransfers();
             call.resolve();
         } catch (RuntimeException e) {

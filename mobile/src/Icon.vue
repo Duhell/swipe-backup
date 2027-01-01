@@ -5,6 +5,7 @@ const paths = {
   queue: 'M3 5h18M3 12h10M3 19h8m7 2V10m-4 4 4-4 4 4',
   settings: 'M3 6h5m4 0h9M3 18h9m4 0h5M3 12h12m4 0h2M12 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm7 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-3 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
   pc: 'M2 6q0-2 2-2h16q2 0 2 2v10H2zM12 16v4m-5 0h10',
+  down: 'M12 4v16m-6-6 6 6 6-6',
   left: 'M20 12H4m6-6-6 6 6 6',
   right: 'M4 12h16m-6-6 6 6-6 6',
   check: 'M5 12l5 5L20 7',
