@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Swipe Backup for Android</title>
+<style>
+* { box-sizing:border-box }
+body { background:#f3f7f4; color:#173c34; margin:0; padding:24px; font:16px/1.55 system-ui,sans-serif }
+main { max-width:420px; margin:8vh auto; padding:26px; border:1px solid #dce7e1; border-radius:20px; background:white }
+h1 { font-size:26px; letter-spacing:-1px; margin:0 }
+a { display:block; border:1px solid #b7cbc3; text-decoration:none; padding:13px; border-radius:12px; color:#104638; font-weight:650; text-align:center; margin-top:12px }
+#open { background:#104638; color:white }
+p,small { color:#50665d }
+small { display:block; margin-top:20px }
+[hidden] { display:none }
+</style>
+<main>
+  <h1>Swipe Backup</h1>
+  <p>Connect to <strong id="pc"></strong> on the same trusted Wi-Fi.</p>
+  <a id="open" hidden>Open Swipe Backup</a>
+  <a id="download" href="/SwipeBackup.apk" download>Download Android app</a>
+  <small id="help">Android 11 or newer · Debug APK from your PC. After installing, return here and tap Open Swipe Backup. Check the PC address before pairing.</small>
+</main>
+<script>
+  const pin = location.hash.slice(1)
+  const address = location.hostname + ':' + (location.port || '80')
+  document.getElementById('pc').textContent = address
+  const openApp = document.getElementById('open')
+  const download = document.getElementById('download')
+  const available = __APK_AVAILABLE__
+  if (!available) {
+    download.hidden = true
+    document.getElementById('help').textContent = 'This desktop build does not include the Android installer. Pair manually if you already have the app.'
+  }
+  if (/^[0-9]{6}$/.test(pin)) {
+    const query = 'pair?address=' + encodeURIComponent(address) + '&pin=' + pin
+    const fallback = available ? 'S.browser_fallback_url=' + encodeURIComponent(download.href) + ';' : ''
+    openApp.href = /Chrome\//.test(navigator.userAgent)
+      ? 'intent://' + query + '#Intent;scheme=swipebackup;package=app.swipebackup.mobile;' + fallback + 'end'
+      : 'swipebackup://' + query
+    openApp.hidden = false
+  }
+</script>
+</html>

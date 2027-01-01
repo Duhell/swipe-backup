@@ -1,0 +1,27 @@
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+*.log
+mobile/node_modules/
+mobile/dist/
+
+# Local installers, signing credentials and machine settings
+/installers/
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*.apk
+*.aab
+*.deb
+*.exe
+.env
+.env.*
+!.env.example
+key.properties
+keystore.properties
+google-services.json
+.idea/
+.DS_Store

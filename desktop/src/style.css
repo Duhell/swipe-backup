@@ -1,0 +1,78 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #142f2d; background: #f6f8f6; font: 15px/1.45 system-ui, sans-serif; overflow-wrap: anywhere }
+main { max-width: 1200px; margin: auto; padding: clamp(16px, 3.9vw, 44px) }
+header,.title,h2,.status,.connection,button,.actions,.filters,dd,label { display: flex; align-items: center; gap: 10px }
+header,.title,dd { flex-wrap: wrap }
+header { margin-bottom: 29px; gap: 12px }
+h1,h2,p,dl,dd,ul { margin: 0 }
+h1 { font-size: 25px; letter-spacing: -.9px; margin-right: auto }
+h2 { font-size: 20px; letter-spacing: -.5px; line-height: 1.3 }
+svg:not(.transfer,.scan svg,dialog svg) { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+.status { border: 1px solid #dce6e0; padding: 7px 14px; border-radius: 22px; font-size: 14px; font-weight: 600; background: #f7faf8 }
+.status::before,.connection::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: #29a281 }
+.connection::before { width: 6px; height: 6px; background: #57bc9e; box-shadow: 0 0 0 3px #e9f7f0 }
+.offline::before { background: #b67633 }
+button {
+  background: #fff; color: #173c37; font: 550 14px system-ui; min-height: 36px;
+  padding: 6px 14px; border: 1px solid #b8c9c3; border-radius: 8px; cursor: pointer;
+  justify-content: center; gap: 7px; box-shadow: 0 1px 2px #19352a09;
+}
+button:hover { background: #edf5f0; border-color: #699989 }
+button:disabled { opacity: .55; cursor: default }
+button:focus-visible { outline: 3px solid #28876c; outline-offset: 2px }
+header button { width: 37px; padding: 0; background: transparent }
+.layout { display: grid; grid-template-columns: minmax(338px, 2fr) minmax(0, 3fr); gap: 22px }
+section,dialog { border-radius: 16px; padding: clamp(20px, 2.75vw, 32px); background: white; border: 1px solid #dce4df; box-shadow: 0 2px 4px #152e2206; min-width: 0 }
+p,small,dt,footer { color: #526561 }
+small,dt,footer { font-size: 14px }
+p { margin-top: 6px }
+.transfer { display: block; width: 90%; max-width: 284px; margin: 22px auto 16px }
+dt { margin-top: 14px }
+dd { justify-content: space-between; margin-top: 3px; font: 550 18px/1.3 ui-monospace, monospace; user-select: all }
+dd:last-child { font-size: 25px; letter-spacing: .06em }
+dd button { min-height: 30px; font-size: 13px; font-weight: 450; padding: 4px 9px; border-radius: 6px; user-select: none }
+dd button svg:not(.transfer) { width: 16px; height: 16px }
+.scan { margin: 8px 0 6px -10px; text-align: left; border: 0; padding: 0; gap: 5px; box-shadow: none; font-size: 16px }
+.scan svg { flex-shrink: 0; border-radius: 9px }
+.scan small { display: block; font-size: 13px; line-height: 1.4; font-weight: 400; margin-top: 4px }
+.reveal { margin: 22px 0 }
+.connection { margin-left: 4px }
+.activity { display: grid; grid-template-rows: auto 1fr; gap: 22px; min-width: 0 }
+.actions,.filters { margin-left: auto }
+.folder p { margin-top: 12px }
+.recent { display: flex; flex-direction: column; min-height: 310px }
+.filters { border-radius: 9px; padding: 3px; background: #e7ede9; gap: 0 }
+.filters button { background: transparent; border: none; min-height: 30px; font-weight: 400; padding: 5px 12px; box-shadow: none; color: #425851; border-radius: 6px }
+.filters button[aria-pressed=true] { color: #123e35; background: white; box-shadow: 0 1px 3px #1f46342b }
+.filters button:hover { color: #08644c }
+.empty { margin: auto; text-align: center; padding: 24px 0 16px; max-width: 270px }
+.empty svg:not(.transfer) { display: block; margin: 0 auto 18px; width: 50px; height: 50px; color: #9cb4ab; stroke-width: 2.1 }
+.empty strong { font-size: 17px }
+.empty p { font-size: 16px }
+ul { padding: 0; margin-top: 16px; max-height: max(245px, 38vh); overflow: auto }
+li { display: grid; align-items: center; gap: 10px; grid-template-columns: auto 1fr auto auto; font-size: 14px; border-top: 1px solid #e0e8e3; padding: 14px 0 }
+li small { font-size: 12px; white-space: nowrap }
+footer { margin-top: 21px; text-align: center }
+.error,[role=alert] { color: #973c20; margin-bottom: 14px }
+dialog { width: min(390px, 94vw); color: inherit }
+dialog::backdrop { background: #0d261f66 }
+dialog svg { display: block; width: 100%; height: auto; margin: 12px auto }
+dialog label { margin-top: 18px }
+input { accent-color: #104638; width: 17px; height: 17px }
+dialog button { margin: 22px 0 0 auto; background: #104638; color: white; padding-inline: 22px }
+dialog button:hover { background: #206451 }
+@media (max-width: 780px) {
+  main { max-width: 530px }
+  .layout { grid-template-columns: minmax(0,1fr) }
+  header { margin-bottom: 20px }
+  .transfer { max-width: 230px }
+  li { grid-template-columns: auto 1fr auto }
+  li small:last-child { grid-column: 2 / -1 }
+  .actions,.filters { margin-left: 0 }
+}
+@media (max-width: 452px) {
+  .status { order: 3 }
+  h1 { font-size: 21px }
+  dd { font-size: 16px }
+  .actions,.filters { flex-wrap: wrap }
+}

@@ -1,0 +1,410 @@
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode as Status},
+    response::Html,
+    routing::{get, post},
+};
+use futures_util::StreamExt;
+use serde::Serialize;
+use std::{
+    collections::VecDeque,
+    io,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+use tokio::{io::AsyncWriteExt, time::timeout};
+
+#[derive(Clone, Serialize)]
+pub struct Receipt {
+    saved: bool,
+    name: String,
+    bytes: u64,
+    received: u64,
+}
+
+pub struct Receiver {
+    pub folder: Mutex<PathBuf>,
+    pub recent: Mutex<VecDeque<Receipt>>,
+    pub pin: String,
+    pub paired: Mutex<bool>,
+    failures: Mutex<VecDeque<Instant>>,
+}
+
+impl Receiver {
+    pub fn new(folder: PathBuf) -> Self {
+        let random = getrandom::u32().expect("OS randomness unavailable");
+        Self {
+            folder: Mutex::new(folder),
+            recent: Mutex::default(),
+            pin: format!("{:06}", random % 1_000_000),
+            paired: Mutex::default(),
+            failures: Mutex::default(),
+        }
+    }
+
+    fn check_pin(&self, headers: &HeaderMap) -> Result<(), Status> {
+        let mut attempts = self.failures.lock().unwrap();
+        attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
+        if attempts.len() >= 10 {
+            return Err(Status::TOO_MANY_REQUESTS);
+        }
+        if headers.get("authorization").and_then(|v| v.to_str().ok())
+            != Some(&format!("Bearer {}", self.pin))
+        {
+            attempts.push_back(Instant::now());
+            return Err(Status::UNAUTHORIZED);
+        }
+        Ok(())
+    }
+}
+
+pub fn routes(receiver: Arc<Receiver>) -> Router {
+    Router::new()
+        .route("/android", get(android))
+        .route("/SwipeBackup.apk", get(installer))
+        .route("/v1/pair", get(pair))
+        .route("/v1/files/{name}", post(upload))
+        .with_state(receiver)
+}
+
+const APK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/SwipeBackup.apk"));
+
+pub fn has_installer() -> bool {
+    !APK.is_empty()
+}
+
+async fn android(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Result<Html<String>, Status> {
+    if !is_local(peer.ip()) {
+        return Err(Status::FORBIDDEN);
+    }
+    Ok(Html(include_str!("android.html").replace(
+        "__APK_AVAILABLE__",
+        &has_installer().to_string(),
+    )))
+}
+
+async fn installer(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Result<axum::response::Response, Status> {
+    if !is_local(peer.ip()) {
+        return Err(Status::FORBIDDEN);
+    }
+    if !has_installer() {
+        return Err(Status::NOT_FOUND);
+    }
+    Ok(axum::response::Response::builder()
+        .header("Content-Type", "application/vnd.android.package-archive")
+        .header(
+            "Content-Disposition",
+            "attachment; filename=SwipeBackup.apk",
+        )
+        .header("Cache-Control", "no-store")
+        .body(Body::from(APK))
+        .unwrap())
+}
+
+pub fn is_local(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_loopback() || v4.is_private() || v4.is_link_local())
+}
+
+fn media_name(name: &str) -> bool {
+    if name.starts_with(['.', ' '])
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c))
+    {
+        return false;
+    }
+    let base = name
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(base.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && base.as_bytes()[3].is_ascii_digit())
+    {
+        return false;
+    }
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "jpg"
+                | "jpeg"
+                | "png"
+                | "gif"
+                | "webp"
+                | "heic"
+                | "heif"
+                | "avif"
+                | "dng"
+                | "bmp"
+                | "tiff"
+                | "tif"
+                | "mp4"
+                | "mov"
+                | "m4v"
+                | "mkv"
+                | "avi"
+                | "webm"
+                | "3gp"
+                | "3gpp"
+                | "mts"
+        )
+    })
+}
+
+fn number(headers: &HeaderMap, key: &str) -> Result<u64, Status> {
+    headers
+        .get(key)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .ok_or(Status::BAD_REQUEST)
+}
+
+fn storage_error(error: io::Error) -> Status {
+    eprintln!("Backup write failed: {error}");
+    Status::INSUFFICIENT_STORAGE
+}
+
+async fn pair(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(receiver): State<Arc<Receiver>>,
+    headers: HeaderMap,
+) -> Result<Status, Status> {
+    if !is_local(peer.ip()) {
+        return Err(Status::FORBIDDEN);
+    }
+    receiver.check_pin(&headers)?;
+    *receiver.paired.lock().unwrap() = true;
+    Ok(Status::NO_CONTENT)
+}
+
+async fn upload(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(receiver): State<Arc<Receiver>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(Status, Json<Receipt>), Status> {
+    if !is_local(peer.ip()) {
+        return Err(Status::FORBIDDEN);
+    }
+    receiver.check_pin(&headers)?;
+    let bytes = number(&headers, "content-length")?;
+    let modified = UNIX_EPOCH
+        .checked_add(Duration::from_millis(number(&headers, "x-modified-ms")?))
+        .ok_or(Status::BAD_REQUEST)?;
+    if bytes == 0 || !media_name(&name) {
+        return Err(Status::BAD_REQUEST);
+    }
+
+    let folder = receiver.folder.lock().unwrap().clone();
+    let (file, path) = tokio::task::spawn_blocking(move || NamedTempFile::new_in(folder))
+        .await
+        .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+        .map_err(storage_error)?
+        .into_parts();
+    let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, tokio::fs::File::from_std(file));
+    let mut stream = body.into_data_stream();
+    let mut total = 0;
+    while let Some(chunk) = timeout(Duration::from_secs(60), stream.next())
+        .await
+        .map_err(|_| Status::REQUEST_TIMEOUT)?
+    {
+        let chunk = chunk.map_err(|_| Status::BAD_REQUEST)?;
+        total += chunk.len() as u64;
+        if total > bytes {
+            return Err(Status::BAD_REQUEST);
+        }
+        file.write_all(&chunk).await.map_err(storage_error)?;
+    }
+    file.flush().await.map_err(storage_error)?;
+    if total != bytes {
+        return Err(Status::BAD_REQUEST);
+    }
+
+    let temp = NamedTempFile::from_parts(file.into_inner().into_std().await, path);
+    let saved_name = tokio::task::spawn_blocking(move || finish(temp, &name, modified, bytes))
+        .await
+        .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+        .map_err(storage_error)?;
+    let receipt = Receipt {
+        saved: true,
+        name: saved_name,
+        bytes,
+        received: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    };
+    let mut recent = receiver.recent.lock().unwrap();
+    recent.push_front(receipt.clone());
+    recent.truncate(20);
+    Ok((Status::CREATED, Json(receipt)))
+}
+
+// Publish only a complete, synced file. Never overwrite a concurrent upload.
+fn finish(
+    mut temp: NamedTempFile,
+    name: &str,
+    modified: SystemTime,
+    bytes: u64,
+) -> io::Result<String> {
+    temp.as_file().set_modified(modified)?;
+    temp.as_file().sync_all()?;
+    if temp.as_file().metadata()?.len() != bytes {
+        return Err(io::Error::other("File size mismatch"));
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap();
+    let folder = temp.path().parent().unwrap().to_owned();
+    for index in 0..10000 {
+        let candidate = if index == 0 {
+            name.to_owned()
+        } else {
+            format!("{stem} ({index}).{ext}")
+        };
+        match temp.persist_noclobber(folder.join(&candidate)) {
+            Ok(_) => {
+                #[cfg(unix)]
+                std::fs::File::open(folder)?.sync_all()?;
+                return Ok(candidate);
+            }
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
+    Err(io::Error::other("Too many duplicates"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn local_clients_only() {
+        for ip in ["127.0.0.1", "192.168.0.14", "10.0.0.1", "172.16.1.1"] {
+            assert!(is_local(ip.parse().unwrap()));
+        }
+        assert!(!is_local("203.0.113.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn installer_and_landing_page_are_local_only() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let remote = "203.0.113.1:1234".parse().unwrap();
+            let local = "192.168.1.2:1234".parse().unwrap();
+            assert_eq!(
+                android(ConnectInfo(remote)).await.err(),
+                Some(Status::FORBIDDEN)
+            );
+            assert_eq!(
+                installer(ConnectInfo(remote)).await.err(),
+                Some(Status::FORBIDDEN)
+            );
+            let page = android(ConnectInfo(local)).await.unwrap().0;
+            assert!(page.contains("swipebackup://"));
+            assert!(!page.contains("__APK_AVAILABLE__"));
+            let response = installer(ConnectInfo(local)).await;
+            if has_installer() {
+                let response = response.unwrap();
+                assert_eq!(
+                    response.headers()["Content-Type"],
+                    "application/vnd.android.package-archive"
+                );
+                let body = axum::body::to_bytes(response.into_body(), APK.len())
+                    .await
+                    .unwrap();
+                assert_eq!(body.as_ref(), APK);
+            } else {
+                assert_eq!(response.unwrap_err(), Status::NOT_FOUND);
+            }
+        });
+    }
+
+    #[test]
+    fn only_single_media_names() {
+        for name in [
+            "../a.jpg",
+            "a/b.jpg",
+            r"..\b.png",
+            "NUL.jpg",
+            "a:b.mp4",
+            ".hidden.jpg",
+            "a.exe",
+            "bad\n.png",
+        ] {
+            assert!(!media_name(name), "{name}");
+        }
+        assert!(media_name("旅行 (2).JPEG"));
+        assert!(media_name("comp.mp4"));
+    }
+
+    #[test]
+    fn invalid_pin_attempts_are_limited() {
+        let receiver = Receiver::new(PathBuf::new());
+        let headers = HeaderMap::new();
+        for _ in 0..10 {
+            assert_eq!(receiver.check_pin(&headers), Err(Status::UNAUTHORIZED));
+        }
+        assert_eq!(receiver.check_pin(&headers), Err(Status::TOO_MANY_REQUESTS));
+    }
+
+    #[test]
+    fn verify_before_publishing_and_keep_both_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let receiver = Arc::new(Receiver::new(dir.path().to_owned()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let send = |data: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "authorization",
+                format!("Bearer {}", receiver.pin).parse().unwrap(),
+            );
+            headers.insert("content-length", "3".parse().unwrap());
+            headers.insert("x-modified-ms", "1700000000000".parse().unwrap());
+            runtime.block_on(upload(
+                ConnectInfo("127.0.0.1:80".parse().unwrap()),
+                State(receiver.clone()),
+                Path("photo.jpg".into()),
+                headers,
+                Body::from(data),
+            ))
+        };
+        for data in ["ab", "abcd"] {
+            assert_eq!(send(data).err(), Some(Status::BAD_REQUEST));
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+            assert!(receiver.recent.lock().unwrap().is_empty());
+        }
+        for (data, name) in [("one", "photo.jpg"), ("two", "photo (1).jpg")] {
+            let (status, Json(receipt)) = send(data).unwrap();
+            assert_eq!(status, Status::CREATED);
+            assert!(receipt.saved);
+            assert_eq!(receipt.name, name);
+            let path = dir.path().join(name);
+            assert_eq!(fs::read_to_string(&path).unwrap(), data);
+            assert_eq!(
+                fs::metadata(path).unwrap().modified().unwrap(),
+                UNIX_EPOCH + Duration::from_secs(1700000000)
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("photo.jpg")).unwrap(),
+            "one"
+        );
+        assert_eq!(receiver.recent.lock().unwrap().len(), 2);
+    }
+}

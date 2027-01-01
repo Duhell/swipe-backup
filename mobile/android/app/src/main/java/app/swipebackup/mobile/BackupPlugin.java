@@ -1,0 +1,318 @@
+package app.swipebackup.mobile;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.Set;
+import org.json.JSONArray;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import static android.Manifest.permission.*;
+
+@CapacitorPlugin(name = "Backup")
+public class BackupPlugin extends Plugin {
+    private Library library;
+    private SharedPreferences connection;
+    private ActivityResultLauncher<String[]> permissions;
+    private ActivityResultLauncher<IntentSenderRequest> deletion;
+    private PluginCall requesting, deleting;
+    private final ExecutorService previews = Executors.newSingleThreadExecutor();
+    private TransferQueue queue;
+    private List<TransferQueue.Job> batch = List.of();
+    private ActivityResultLauncher<Intent> manage;
+    private PluginCall changing;
+
+    @Override
+    public void load() {
+        Context context = getContext();
+        queue = TransferQueue.get(context);
+        connection = context.getSharedPreferences("pc", Context.MODE_PRIVATE);
+        library = new Library(context.getContentResolver(),
+                context.getSharedPreferences("reviewed", Context.MODE_PRIVATE));
+        permissions = bridge.registerForActivityResult(
+                new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                    if (requesting != null) requesting.resolve(status());
+                    requesting = null;
+                });
+        manage = bridge.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            if (changing == null) return;
+            connection.edit().putBoolean("auto", canManage()).apply();
+            changing.resolve(status());
+            changing = null;
+        });
+        deletion = bridge.registerForActivityResult(
+                new ActivityResultContracts.StartIntentSenderForResult(), result -> {
+                    if (deleting != null) complete(result.getResultCode() == Activity.RESULT_OK);
+                });
+    }
+
+    // A link can only prefill the form. Never change the saved PC without confirmation.
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        Uri uri = intent.getData();
+        if (!Intent.ACTION_VIEW.equals(intent.getAction()) || uri == null ||
+                !"swipebackup".equals(uri.getScheme()) || !"pair".equals(uri.getHost())) return;
+        String address = uri.getQueryParameter("address");
+        String pin = uri.getQueryParameter("pin");
+        if (address == null || pin == null || address.length() > 21 || pin.length() != 6) return;
+        try {
+            new Receiver(address, pin);
+            notifyListeners("pairLink", new JSObject().put("address", address).put("pin", pin), true);
+        } catch (IOException ignored) {
+            // Ignore malformed or non-local deep links.
+        }
+    }
+
+    private boolean allowed(String permission) {
+        return getContext().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean canManage() {
+        return Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(getContext());
+    }
+
+    private boolean automatic() {
+        return connection.getBoolean("auto", false) && canManage();
+    }
+
+    @PluginMethod
+    public void setAutomatic(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", false);
+        if (!enabled || canManage()) {
+            connection.edit().putBoolean("auto", enabled).apply();
+            if (!enabled) queue.disableAutomatic();
+            call.resolve(status());
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 31) {
+            call.reject("Automatic deletion requires Android 12 or newer.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            if (changing != null) { call.reject("Permission request already open."); return; }
+            changing = call;
+            try {
+                manage.launch(new Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA,
+                        Uri.parse("package:" + getContext().getPackageName())));
+            } catch (RuntimeException e) {
+                changing = null;
+                call.reject("Media management access is unavailable on this device.");
+            }
+        });
+    }
+
+    private JSObject status() {
+        boolean full = Build.VERSION.SDK_INT >= 33
+                ? allowed(READ_MEDIA_IMAGES) && allowed(READ_MEDIA_VIDEO)
+                : allowed(READ_EXTERNAL_STORAGE);
+        boolean any = full || (Build.VERSION.SDK_INT >= 33 &&
+                (allowed(READ_MEDIA_IMAGES) || allowed(READ_MEDIA_VIDEO))) ||
+                (Build.VERSION.SDK_INT >= 34 && allowed(READ_MEDIA_VISUAL_USER_SELECTED));
+        return new JSObject().put("access", any).put("limited", any && !full)
+                .put("supportsAuto", Build.VERSION.SDK_INT >= 31).put("auto", automatic())
+                .put("address", connection.getString("address", ""));
+    }
+
+    @PluginMethod
+    public void state(PluginCall call) {
+        if (connection.getBoolean("auto", false) && !canManage()) {
+            connection.edit().putBoolean("auto", false).apply();
+            queue.disableAutomatic();
+        }
+        if (queue.next() != null && TransferService.activeId == 0) startTransfers();
+        call.resolve(status());
+    }
+
+    @PluginMethod
+    public void requestMedia(PluginCall call) {
+        String[] needed = Build.VERSION.SDK_INT >= 34
+                ? new String[]{READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_VISUAL_USER_SELECTED, ACCESS_MEDIA_LOCATION}
+                : Build.VERSION.SDK_INT >= 33
+                ? new String[]{READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, ACCESS_MEDIA_LOCATION}
+                : new String[]{READ_EXTERNAL_STORAGE, ACCESS_MEDIA_LOCATION};
+        getActivity().runOnUiThread(() -> {
+            if (requesting != null) { call.reject("Media request already open."); return; }
+            requesting = call;
+            permissions.launch(needed);
+        });
+    }
+
+    @PluginMethod
+    public void settings(PluginCall call) {
+        getActivity().startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getContext().getPackageName())));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void list(PluginCall call) {
+        try {
+            call.resolve(new JSObject().put("items", library.load()));
+        } catch (RuntimeException e) {
+            call.reject("Could not read your library. Check media access in Settings.");
+        }
+    }
+
+    @PluginMethod
+    public void preview(PluginCall call) {
+        previews.execute(() -> {
+            try {
+                call.resolve(new JSObject().put("url", library.preview(call.getString("key"))));
+            } catch (IOException | RuntimeException e) {
+                call.reject("Preview unavailable. Refresh your library.");
+            }
+        });
+    }
+
+    @Override protected void handleOnDestroy() {
+        previews.shutdownNow();
+    }
+
+    private void startTransfers() {
+        try {
+            getContext().startForegroundService(new Intent(getContext(), TransferService.class));
+        } catch (IllegalStateException | SecurityException e) {
+            // Already persisted. A foreground resume will restart the worker.
+        }
+    }
+
+    @PluginMethod
+    public void review(PluginCall call) {
+        String key = call.getString("key");
+        boolean backup = call.getBoolean("backup", false);
+        try {
+            Library.Item item = library.current(key);
+            if (backup) {
+                String pc = connection.getString("address", "");
+                if (pc.isEmpty()) { call.reject("Pair your PC first."); return; }
+                queue.enqueue(item, pc, automatic());
+            }
+            library.mark(key, true);
+            if (backup) startTransfers();
+            call.resolve();
+        } catch (RuntimeException e) {
+            call.reject("Could not save this swipe. Refresh your library and check storage.");
+        }
+    }
+
+    @PluginMethod
+    public void transfers(PluginCall call) {
+        call.resolve(queue.snapshot(call.getBoolean("details", false)));
+    }
+
+    @PluginMethod
+    public void retry(PluginCall call) {
+        queue.retry(connection.getString("address", ""));
+        startTransfers();
+        call.resolve();
+    }
+
+    private Set<Long> confirmedIds(PluginCall call) {
+        Set<Long> ids = new HashSet<>();
+        JSONArray input = call.getArray("ids");
+        if (input != null) {
+            for (int i = 0; i < input.length(); i++) ids.add(input.optLong(i, -1));
+        }
+        return ids;
+    }
+
+    @PluginMethod
+    public void keep(PluginCall call) {
+        long id = call.getData().optLong("id", -1);
+        if (id > 0) queue.keepFailed(id);
+        else queue.keepSaved(confirmedIds(call));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void pair(PluginCall call) {
+        String address = call.getString("address", "");
+        String pin = call.getString("pin", "");
+        Receiver receiver;
+        try {
+            receiver = new Receiver(address, pin);
+        } catch (IOException e) {
+            call.reject(e.getMessage());
+            return;
+        }
+        try {
+            receiver.pair();
+            connection.edit().putString("address", address).putString("pin", pin).apply();
+            call.resolve(status());
+        } catch (Receiver.Rejected e) {
+            call.reject(e.getMessage());
+        } catch (IOException e) {
+            call.reject("PC unreachable. Open Swipe Backup and check that both devices use the same Wi-Fi.");
+        }
+    }
+
+    // The WebView never specifies a URI for deletion. Only native verified receipts
+    // qualify, and the original must still be the exact MediaStore generation sent.
+    @PluginMethod
+    public void removeSaved(PluginCall call) {
+        boolean auto = call.getBoolean("automatic", false);
+        if (auto && !automatic()) {
+            queue.disableAutomatic();
+            call.resolve();
+            return;
+        }
+        List<TransferQueue.Job> selected = new ArrayList<>();
+        List<Uri> uris = new ArrayList<>();
+        Set<Long> confirmed = confirmedIds(call);
+        for (TransferQueue.Job job : queue.saved(auto)) {
+            // A second upload may finish while the confirmation dialog is open.
+            if (!auto && !confirmed.contains(job.id)) continue;
+            try {
+                uris.add(job.verify(getContext().getContentResolver()).uri);
+                selected.add(job);
+            } catch (RuntimeException changed) {
+                queue.resolve(job, false);
+            }
+        }
+        if (uris.isEmpty()) {
+            call.reject("No unchanged originals available for removal. Check media access.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            if (deleting != null || !getActivity().hasWindowFocus() || (auto && !automatic())) {
+                call.resolve();
+                return;
+            }
+            deleting = call;
+            batch = selected;
+            try {
+                PendingIntent request = MediaStore.createDeleteRequest(getContext().getContentResolver(), uris);
+                deletion.launch(new IntentSenderRequest.Builder(request).build());
+            } catch (RuntimeException e) {
+                complete(false);
+            }
+        });
+    }
+
+    private void complete(boolean removed) {
+        for (TransferQueue.Job job : batch) queue.resolve(job, removed);
+        deleting.resolve(new JSObject().put("removed", removed).put("count", batch.size()));
+        deleting = null;
+        batch = List.of();
+    }
+}

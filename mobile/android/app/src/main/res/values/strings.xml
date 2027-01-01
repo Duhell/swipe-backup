@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Swipe Backup</string>
+    <string name="title_activity_main">Swipe Backup</string>
+    <string name="package_name">app.swipebackup.mobile</string>
+    <string name="custom_url_scheme">app.swipebackup.mobile</string>
+</resources>
