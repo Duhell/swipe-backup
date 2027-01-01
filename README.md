@@ -199,4 +199,9 @@ For maintainers of a fork, configure two Actions secrets before tagging. `ANDROI
 
 - Keep credentials, local SDK paths, personal media and generated installers out of Git. Redact QR codes, session PINs, addresses and personal filenames in issue reports.
 - Test on a spare folder with expendable media. Include a portrait photo, a panorama and a video. Confirm playback never advances the deck and a wrong checksum leaves the original intact.
-- The project license is undecided. Manrope is bundled locally under the [SIL Open Font License](mobile/public/Manrope-LICENSE.txt).
+
+## License
+
+Swipe Backup is licensed under the [MIT License](LICENSE).
+
+Manrope is bundled locally under the [SIL Open Font License](mobile/public/Manrope-LICENSE.txt).
