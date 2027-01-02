@@ -60,7 +60,7 @@ async function probe() {
 
 const native = Capacitor.isNativePlatform()
 const retryable = computed(() => queue.value.items.some(job => job.state === 'failed' && job.paired))
-const hasLegacy = ref(false)
+const removable = computed(() => verifiedIds(queue.value.items, 100, true))
 const photos = computed(() => deck.cursor < 0
   ? deck.cards.slice(0, 3)
   : [card.value, ...deck.cards.slice(0, 2)])
@@ -290,7 +290,7 @@ async function poll() {
       enabled: status.value.auto, automatic: snapshot.automatic, hidden: document.hidden,
       dragging: dragging.value, idle: !busy.value && Date.now() - lastSwipe > 750 && screen.value === 'deck',
       confirming: playing.value || cleaning.value || !!dialog.value
-    })) await cleanup(true)
+    })) cleanup(true)
   } catch (e) {
     error.value = e.message
   } finally {
@@ -311,15 +311,12 @@ async function cleanup(automatic) {
   } finally {
     cleaning.value = false
     if (!deck.cards.length && stats.remaining && screen.value === 'deck') await refresh()
-    // Automatic cleanup runs inside poll(), which already schedules a follow-up.
     if (!automatic) poll()
   }
 }
 
 function reviewSaved(action) {
-  selection.value = verifiedIds(queue.value.items, action === 'delete' ? 100 : Infinity)
-  const confirmed = new Set(selection.value)
-  hasLegacy.value = queue.value.items.some(job => job.legacy && confirmed.has(job.id))
+  selection.value = action === 'delete' ? removable.value : verifiedIds(queue.value.items, Infinity)
   if (selection.value.length) dialog.value = action
 }
 
@@ -606,8 +603,14 @@ onUnmounted(() => {
              aria-label="Delete automatically" @update:model-value="value => { dialog = value ? 'enable' : 'disable'; if (!value) confirm() }" />
         </label>
         <p v-if="!status.supportsAuto">Android 11 requires confirmation. Remove verified originals together from Queue.</p>
-        <p v-else>{{ status.auto ? 'New backups, including button taps and gallery selections, permanently remove the original after the PC verifies the backup. Return to Review to finish pending removals.' : 'Keep originals until you choose to remove verified backups in Queue.' }}</p>
+        <p v-else>{{ status.auto ? 'New backups, including button taps and gallery selections, permanently remove the original after the app compares both copies again. Return to Review to finish pending removals.' : 'Keep originals until you choose to remove verified backups in Queue.' }}</p>
       </div>
+      <details class="panel privacy">
+        <summary>Permissions and privacy<Icon name="down"/></summary>
+        <p>Photo access lets you review and send selected files. Original files may include GPS coordinates and camera details. The app does not track your live location.</p>
+        <p>The paired PC receives original files, names, album labels, dates and phone free space. Protect the backup folder. Files are encrypted in transit and saved in their original format.</p>
+        <p>Media management is optional. Turn off Delete automatically to cancel pending automatic removals. Choose Keep copies to clear saved entries without deleting files.</p>
+      </details>
       <Updates class="panel" :version="version" :open-releases="() => phone.openReleases()" />
     </section>
 
@@ -630,10 +633,12 @@ onUnmounted(() => {
       <p v-if="cleaning" role="status">Checking originals and PC copies…</p>
       <div class="panel" v-if="queue.saved">
         <h3>Saved on PC</h3>
-        <p v-if="queue.legacy" class="warning">Earlier backups marked “Size only” have no checksum. Check those copies on your PC before removing originals.</p>
+        <p v-if="queue.legacy" class="warning">“Size only” entries have older receipts. Removal requires a fresh checksum match.</p>
         <p>{{ queue.saved }} {{ queue.saved === 1 ? 'original is' : 'originals are' }} still on your phone.</p>
+        <p v-if="!removable.length">Pair with the original PC to check and remove originals.</p>
+        <p v-else>Keep the paired PC connected. Both copies must match before removal.</p>
         <div class="tools">
-          <q-btn no-caps outline color="negative" :disable="cleaning" :label="queue.saved > 100 ? 'Remove first 100' : 'Remove originals'" @click="reviewSaved('delete')" />
+          <q-btn no-caps outline color="negative" :disable="cleaning || !removable.length" :label="removable.length < queue.saved ? 'Remove ' + removable.length + ' for this PC' : 'Remove originals'" @click="reviewSaved('delete')" />
           <q-btn no-caps flat color="primary" :disable="cleaning" label="Keep copies" @click="reviewSaved('keep')" />
         </div>
       </div>
@@ -667,7 +672,7 @@ onUnmounted(() => {
         </template>
         <template v-else-if="dialog === 'enable'">
           <h3 id="confirm-title">Delete after verification?</h3>
-          <p>For new swipes, button taps and gallery backups, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
+          <p>For new swipes, button taps and gallery backups, permanently delete the phone original only after both copies pass a fresh size and checksum check. Keep the PC connected. Allow media management in Android settings to skip individual prompts.</p>
           <p>Transfers are encrypted. Make sure you trust the paired PC.</p>
         </template>
         <template v-else-if="dialog === 'batch'">
@@ -676,8 +681,7 @@ onUnmounted(() => {
         </template>
         <template v-else-if="dialog === 'delete'">
           <h3 id="confirm-title">Remove {{ selection.length }} originals?</h3>
-          <p v-if="hasLegacy" class="warning">Some older copies were checked by size only. Check them on your PC first.</p>
-          <p>This permanently deletes the selected files from your phone. Your PC copies stay in the backup folder.</p>
+          <p>The app will compare each original with the paired PC before permanently deleting it from your phone. If a check fails, the entire batch stays on your phone.</p>
         </template>
         <template v-else><h3 id="confirm-title">Keep copies on this phone?</h3><p>Clear {{ selection.length }} saved backups from the list without deleting any files.</p></template>
         <div class="tools">

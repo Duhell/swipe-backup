@@ -10,8 +10,8 @@ export function size(bytes) {
   return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit]
 }
 
-export function verifiedIds(items, limit) {
-  return items.filter(item => item.state === 'saved').slice(0, limit).map(item => item.id)
+export function verifiedIds(items, limit, pairedOnly = false) {
+  return items.filter(item => item.state === 'saved' && (!pairedOnly || item.paired)).slice(0, limit).map(item => item.id)
 }
 
 export function shouldClean({ enabled, automatic, hidden, dragging, idle, confirming }) {

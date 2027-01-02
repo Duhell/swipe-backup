@@ -251,7 +251,7 @@ async fn pair(
 }
 
 // A size match is only a hint. Read the actual file on every positive result,
-// including checks made just before the phone removes a duplicate.
+// including fresh checks before the phone removes any original.
 fn find_copy(folder: &std::path::Path, bytes: u64, hash: &str) -> io::Result<Option<String>> {
     if let Some(found) = find_in(folder, bytes, hash)? {
         return Ok(Some(found));
@@ -700,6 +700,23 @@ mod tests {
         assert_eq!(check(&secret), Ok(Status::NO_CONTENT));
         fs::remove_file(dir.path().join(organized.name)).unwrap();
         assert_eq!(check(&secret), Ok(Status::NOT_FOUND));
+    }
+
+    #[test]
+    fn cleanup_rechecks_contents_in_the_current_backup_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Album - Camera");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("original.jpg");
+        let hash = format!("{:x}", Sha256::digest("one"));
+        let matches = || find_copy(root.path(), 3, &hash).unwrap().is_some();
+        fs::write(&file, "one").unwrap();
+        assert!(matches());
+        fs::write(&file, "two").unwrap();
+        assert!(!matches());
+        fs::write(&file, "one").unwrap();
+        fs::rename(&dir, root.path().join("unmanaged")).unwrap();
+        assert!(!matches());
     }
 
     #[cfg(unix)]

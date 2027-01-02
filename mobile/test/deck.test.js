@@ -151,3 +151,13 @@ test('idle queues back off while transfers and automatic cleanup stay responsive
     assert.equal(pollDelay({ waiting: 1, [key]: 1 }), 700)
   }
 })
+
+test('cleanup selects only saved jobs for the paired PC, while Keep copies can clear all', () => {
+  const jobs = Array.from({ length: 250 }, (_, id) => ({ id, state: 'saved', paired: id % 2 === 1 }))
+  jobs[1].state = 'failed'
+  const batch = verifiedIds(jobs, 100, true)
+  assert.equal(batch.length, 100)
+  assert.equal(batch[0], 3)
+  assert.equal(batch.at(-1), 201)
+  assert.equal(verifiedIds(jobs, Infinity).length, 249)
+})

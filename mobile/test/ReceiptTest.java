@@ -1,5 +1,7 @@
 package app.swipebackup.mobile;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 
@@ -27,6 +29,19 @@ public class ReceiptTest {
             throw new AssertionError("Accepted a non-boolean duplicate flag");
         } catch (IllegalArgumentException expected) {
             // A malformed flag must not bypass the duplicate recheck.
+        }
+        byte[] original = "abc".getBytes(StandardCharsets.UTF_8);
+        if (!hash.equals(Receipt.originalHash(new ByteArrayInputStream(original), 3))
+                || hash.equals(Receipt.originalHash(new ByteArrayInputStream(new byte[3]), 3))) {
+            throw new AssertionError("Cleanup must hash the current original");
+        }
+        for (long expected : new long[]{0, 2, 4, 5000000000L}) {
+            try {
+                Receipt.originalHash(new ByteArrayInputStream(original), expected);
+                throw new AssertionError("Accepted a changed size");
+            } catch (IOException changed) {
+                // Never authorize deletion on a short, empty or oversized read.
+            }
         }
         System.out.println("Receipt checks passed");
     }

@@ -76,10 +76,10 @@ final class TransferQueue extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("jobs", null, values);
     }
 
-    private List<Job> jobs(String where, int limit) {
+    private List<Job> jobs(String where, int limit, String... args) {
         List<Job> list = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery(
-                "SELECT id,media,uri,name,pc,duplicateHash,receiver,interruptions FROM jobs WHERE " + where + " ORDER BY id LIMIT " + limit, null)) {
+                "SELECT id,media,uri,name,pc,duplicateHash,receiver,interruptions FROM jobs WHERE " + where + " ORDER BY id LIMIT " + limit, args)) {
             while (rows.moveToNext()) list.add(new Job(rows));
         }
         return list;
@@ -90,8 +90,16 @@ final class TransferQueue extends SQLiteOpenHelper {
         return jobs.isEmpty() ? null : jobs.get(0);
     }
 
-    List<Job> saved(boolean automatic) {
-        return jobs(automatic ? "state='saved' AND auto=1" : "state='saved'", 100);
+    List<Job> saved(boolean automatic, Set<Long> confirmed) {
+        // Check one automatic removal at a time. Manual batches can span PCs in
+        // the queue, so query the exact IDs shown in the confirmation dialog.
+        if (automatic) return jobs("state='saved' AND auto=1 AND legacy=0", 1);
+        if (confirmed.isEmpty() || confirmed.size() > 100) return List.of();
+        String[] ids = new String[confirmed.size()];
+        int index = 0;
+        for (long id : confirmed) ids[index++] = Long.toString(id);
+        String slots = String.join(",", java.util.Collections.nCopies(ids.length, "?"));
+        return jobs("state='saved' AND id IN (" + slots + ")", 100, ids);
     }
 
     boolean eligible(Job job, boolean automatic) {
@@ -106,9 +114,9 @@ final class TransferQueue extends SQLiteOpenHelper {
                 new Object[]{error == null ? "saved" : "failed", error, error == null ? job.duplicateHash : null, job.id});
     }
 
-    void unverified(Job job) {
-        getWritableDatabase().execSQL("UPDATE jobs SET state='failed',error=?,duplicateHash=NULL WHERE id=? AND state='saved'",
-                new Object[]{"Could not recheck the PC copy. Reconnect and retry.", job.id});
+    void unverified(Job job, String reason) {
+        getWritableDatabase().execSQL("UPDATE jobs SET state='failed',error=?,duplicateHash=NULL,auto=0,legacy=0 WHERE id=? AND state='saved'",
+                new Object[]{reason, job.id});
     }
 
     void disableAutomatic() {

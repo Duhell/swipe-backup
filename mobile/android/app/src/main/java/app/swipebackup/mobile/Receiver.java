@@ -261,7 +261,11 @@ final class Receiver {
         try {
             http.setRequestMethod("POST");
             http.setRequestProperty("X-Swipe-SHA256", hash);
-            return http.getResponseCode() == 204;
+            // Re-reading large videos on a slow disk can take longer than an upload receipt.
+            http.setReadTimeout(120000);
+            if (http.getResponseCode() == 404) return false;
+            requireStatus(http, 204);
+            return true;
         } finally {
             http.disconnect();
         }

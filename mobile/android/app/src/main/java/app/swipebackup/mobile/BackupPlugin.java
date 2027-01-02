@@ -19,6 +19,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashSet;
 import java.util.Set;
 import org.json.JSONArray;
@@ -416,63 +417,67 @@ public class BackupPlugin extends Plugin {
         checks.execute(() -> checkSaved(call, auto));
     }
 
+    private Library.Item cleanupItem(TransferQueue.Job job) throws IOException {
+        try {
+            return job.verify(getContext().getContentResolver());
+        } catch (RuntimeException changed) {
+            // A missing or edited item must not block every future manual batch.
+            queue.unverified(job, "Original changed or unavailable. Check photo access.");
+            throw new IOException(changed);
+        }
+    }
+
     private void checkSaved(PluginCall call, boolean auto) {
-        List<TransferQueue.Job> selected = new ArrayList<>();
+        List<TransferQueue.Job> selected = queue.saved(auto, confirmedIds(call));
+        if (selected.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        java.util.Map<String, ?> pc = connection.getAll();
+        String id = (String) pc.get("receiver");
         List<Uri> uris = new ArrayList<>();
-        Set<Long> confirmed = confirmedIds(call);
-        boolean failed = false;
-        for (TransferQueue.Job job : queue.saved(auto)) {
-            // A second upload may finish while the confirmation dialog is open.
-            if (!auto && !confirmed.contains(job.id)) continue;
-            try {
-                if (job.duplicateHash != null) {
-                    // Never leave an automatic deletion waiting on later network checks.
-                    if (auto && !selected.isEmpty()) break;
-                    Library.Item item = job.verify(getContext().getContentResolver());
-                    String address = connection.getString("address", "");
-                    if (job.receiver.isEmpty() ? !job.pc.equals(address)
-                            : !job.receiver.equals(connection.getString("receiver", ""))) {
-                        throw new IOException("Different PC");
-                    }
-                    Receiver receiver = Receiver.trusted(connection.getAll());
-                    receiver.pair(job.receiver);
-                    if (!receiver.stillSaved(item.bytes, job.duplicateHash)) {
-                        throw new IOException("Duplicate no longer verified");
-                    }
+        try {
+            Receiver receiver = Receiver.trusted(pc);
+            if (id == null || id.isEmpty()) throw new IOException("Missing receiver");
+            receiver.pair(id);
+            for (TransferQueue.Job job : selected) {
+                if (job.receiver.isEmpty() ? !job.pc.equals(pc.get("address")) : !job.receiver.equals(id)) {
+                    throw new IOException("Different PC");
                 }
-                selected.add(job);
-                if (auto && job.duplicateHash != null) break;
-            } catch (IOException unavailable) {
-                queue.unverified(job);
-                failed = true;
-                if (auto) break;
-            } catch (RuntimeException changed) {
-                queue.resolve(job, false);
+                Library.Item item = cleanupItem(job);
+                String hash;
+                try (InputStream input = getContext().getContentResolver()
+                        .openInputStream(MediaStore.setRequireOriginal(item.uri))) {
+                    hash = Receipt.originalHash(input, item.bytes);
+                } catch (IOException | RuntimeException unreadable) {
+                    queue.unverified(job, "Cannot read the original. Check photo access.");
+                    throw unreadable;
+                }
+                if ((job.duplicateHash != null && !job.duplicateHash.equals(hash))
+                        || !receiver.stillSaved(item.bytes, hash)) {
+                    queue.unverified(job, "No matching PC copy. Check the backup folder and retry.");
+                    call.reject("No matching PC copy. Originals kept. Check the backup folder and retry in Queue.");
+                    return;
+                }
             }
-        }
-        // Re-read identities after any slow network calls, immediately before requesting deletion.
-        List<TransferQueue.Job> verified = new ArrayList<>();
-        for (TransferQueue.Job job : selected) {
-            try {
-                if (!queue.eligible(job, auto)) continue;
-                uris.add(job.verify(getContext().getContentResolver()).uri);
-                verified.add(job);
-            } catch (RuntimeException changed) {
-                queue.resolve(job, false);
+            // No partial request if a file changed or the user kept a copy during the checks.
+            for (TransferQueue.Job job : selected) {
+                if (!queue.eligible(job, auto)) throw new IOException("Selection changed");
+                uris.add(cleanupItem(job).uri);
             }
-        }
-        if (uris.isEmpty()) {
-            call.reject(failed ? "Could not recheck the PC copy. Original kept. Retry in Queue."
-                    : "No unchanged originals available for removal. Check media access.");
+        } catch (IOException | RuntimeException unavailable) {
+            if (auto) queue.resolve(selected.get(0), false);
+            call.reject("Originals kept. Check photo access and the connection to the original PC, then try again in Queue.");
             return;
         }
         getActivity().runOnUiThread(() -> {
-            if (deleting != null || !getActivity().hasWindowFocus() || (auto && !automatic())) {
+            if (deleting != null || !getActivity().hasWindowFocus() || !pc.equals(connection.getAll())
+                    || (auto && !automatic())) {
                 call.resolve();
                 return;
             }
             deleting = call;
-            batch = verified;
+            batch = selected;
             try {
                 PendingIntent request = MediaStore.createDeleteRequest(getContext().getContentResolver(), uris);
                 deletion.launch(new IntentSenderRequest.Builder(request).build());

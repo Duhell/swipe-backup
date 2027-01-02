@@ -2,7 +2,7 @@
 
 Review photos and videos on Android and back up selected originals to your own PC over trusted Wi-Fi. Swipe left to keep a file on the phone. Swipe right to queue a backup. Swipe down to revisit a skipped file. No cloud account is needed.
 
-[Download the latest release](https://github.com/Duhell/swipe-backup/releases/latest) · [What's new](CHANGELOG.md) · [Build from source](#build-android)
+[Download the latest release](https://github.com/Duhell/swipe-backup/releases/latest) · [What's new](CHANGELOG.md) · [Permissions and privacy](PRIVACY.md) · [Build from source](#build-android)
 
 ## Quick start
 
@@ -31,9 +31,9 @@ On Android or desktop, go to **Settings → App updates** to see the installed v
 
 Checking contacts GitHub’s public API only when you ask. GitHub receives standard network information such as your IP address. The request omits cookies, pairing details, file names and photos. Local backups work without internet access.
 
-Let active transfers finish, then quit the old desktop receiver from the tray before installing the update. Closing its window keeps it running. Upgrade Android in place with the signed APK from GitHub or the updated receiver’s QR page. Upgrading from v0.8.0 keeps your pairing, queue, review history and folder settings.
+Let active transfers finish, then quit the old desktop receiver from the tray before installing the update. Closing its window keeps it running. Upgrade Android in place with the signed APK from GitHub or the updated receiver’s QR page. Upgrading from v0.8.0 or v0.9.0 keeps your pairing, queue, review history and folder settings.
 
-**Coming from before v0.8.0?** Update both apps and pair once to switch to encrypted transfers. Android discards the old PIN and disarms automatic removal for existing jobs. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
+**Coming from before v0.8.0?** Update both apps and pair once to switch to encrypted transfers. Android discards the old PIN and disarms automatic removal for existing jobs. Earlier backups marked **Size only** are excluded from automatic deletion. Manual removal now checks both copies again, including older entries.
 
 **Previously installed a development build?** Android requires the same signing key for in-place updates. The public APK uses a separate release key. Finish pending backups and verify your copies before switching. Uninstalling a debug build clears pairing, queue and review history. Keep using builds signed by the same development key if you need to retain those records.
 
@@ -95,15 +95,19 @@ Only skips made from v0.5.0 onward are recorded in order. Files that have change
 
 ### Removing originals
 
-By default the app keeps verified originals on the phone. Open **Queue** to remove up to 100 verified originals at once, or choose **Keep copies** to clear verified entries without deleting files. Failed transfers never qualify for deletion.
+**Phone originals stay in place by default.** In **Queue**, choose **Keep copies** to clear saved entries without deleting files. Choose **Remove originals** to check up to 100 saved items for the paired PC. Removal is permanent.
 
-On Android 12 or newer, turn on **Settings → Delete automatically**, confirm and grant Android media management access. Only new right swipes, **Back up** taps and confirmed gallery backups qualify. The app requires HTTP 201, `saved: true`, the original byte count and a matching SHA-256 checksum. It then rechecks the original MediaStore identity and modification generation before asking Android to permanently delete it. Removals are grouped between swipes on the Review screen. If you minimize the app, return to Review to finish removals. Turning the switch off disarms pending automatic removals. System access can also be revoked in Android settings.
+Starting with the v1.0.0 Android app, every removal requires a fresh comparison of the phone original and a PC copy. Keep the PC online with the correct backup folder selected. Android reads the original and the PC checks for the same byte count and SHA-256 checksum. The app rechecks the phone file’s identity before asking Android to delete it. A failed check stops the entire removal request. If a copy is missing, use **Retry failed on paired PC** and review the result.
+
+On Android 12 or newer, **Settings → Delete automatically** requires confirmation and Android media management access. It applies to newly queued right swipes, **Back up** taps and confirmed gallery backups. Return to Review to process pending removals one at a time. Turning the switch off cancels pending automatic removals. Keep another independent backup of important files.
+
+Read [Permissions, metadata and deletion](PRIVACY.md) for what each device stores, how to revoke access and what to do if verification fails.
 
 ### Duplicate detection
 
 The receiver checks same-size regular media files in the chosen folder and, from v0.7.0, one level inside folders matching the year, month or album naming patterns. It skips symbolic links and unrelated directories. A matching SHA-256 reuses the existing file and preserves its name and date. Different contents with the same name get a numbered filename. This saves storage. The original still travels over Wi-Fi and needs temporary disk space during upload.
 
-Before removing a duplicate, Android v0.6.0 or newer also asks the paired receiver to read and hash its copy again. If that fails, the phone keeps the original. Check the folder and connection, then retry from Queue. Use at least v0.6.0 on both devices for this protection. Older phones lack this additional check and older receivers store separate copies.
+A matching PC file can have a different name. Moving it outside the current backup folder or its supported subfolders prevents verification. Both new files and duplicates receive the same pre-removal check in the v1.0.0 Android app.
 
 The deck generates bounded, aspect-preserving previews from the original media for the current and next two files and the previous skip. It loads up to 50 unreviewed items and refills when exhausted. Clearing app data removes pairing, review history and the queue.
 
@@ -128,7 +132,7 @@ The APK is debug-signed for testing. The Vite browser preview cannot access Andr
 
 ## Verify with a phone
 
-Use expendable copies. With automatic deletion off, swipe left on one file and right on several others. Check the queue and compare the files on the PC. Minimize during a transfer and return to Review. Test manual cleanup from Queue. Enable automatic deletion on a supported phone and repeat with new test copies. Stop the receiver to check that failed transfers preserve originals. Restart and verify that the original phone reconnects without a new PIN.
+Use expendable copies. With automatic deletion off, swipe left on one file and right on several others. Check the queue and compare the files on the PC. Minimize during a transfer and return to Review. Move one test copy outside the backup folder. Confirm that manual cleanup in Queue keeps the entire batch. Retry the failed backup, verify the PC copy and test manual cleanup again. Enable automatic deletion on a supported phone and repeat with new test copies. Stop the receiver to check that failed transfers preserve originals. Restart and verify that the original phone reconnects without a new PIN.
 
 ## Run the desktop app
 
@@ -184,7 +188,7 @@ The server validates the filename and media extension, streams to a temporary fi
 {"saved":true,"duplicate":false,"name":"sample.jpg","bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","received":1700000000}
 ```
 
-The returned name is the saved path relative to the backup folder. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and both a matching integer byte count and a matching lowercase SHA-256 digest. Keep the original on every error, missing response or mismatch. For a receipt with `duplicate: true`, Android stores the verified digest and sends an authenticated `POST /v1/duplicates/{bytes}` with `X-Swipe-SHA256` before removal. Only HTTP 204 confirms the existing copy. A missing match returns HTTP 404.
+The returned name is the saved path relative to the backup folder. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and both a matching integer byte count and a matching lowercase SHA-256 digest. Keep the original on every error, missing response or mismatch. Before every removal, Android v1.0.0 hashes the current phone original and sends an authenticated `POST /v1/duplicates/{bytes}` with `X-Swipe-SHA256` for the fresh digest. Only HTTP 204 confirms the existing copy. A missing match returns HTTP 404.
 
 Common errors include 400 for invalid metadata, filename or body, 401 for a wrong PIN or invalid device token, 403 for a non-local client, 408 after 60 seconds without a chunk, 429 after ten failed PIN attempts in a rolling minute across all clients and 507 for storage errors.
 
@@ -210,23 +214,23 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## Release a new version
 
-Start from a clean checkout on `main` with the latest release tag available. Replace `0.8.1` with the next version.
+Start from a clean checkout on `main` with the latest release tag available. Replace `1.0.1` with the next version.
 
 ```sh
 git fetch --tags
-node scripts/release.mjs prepare 0.8.1
+node scripts/release.mjs prepare 1.0.1
 git diff
 ```
 
 The script updates both package manifests and lockfiles, Rust and Tauri versions, Android version name and code, and drafts a dated [changelog](CHANGELOG.md) entry from commits since the current tag. Edit the draft into user-facing changes, review it and run the checks above. Then publish the version.
 
 ```sh
-node scripts/release.mjs notes v0.8.1
+node scripts/release.mjs notes v1.0.1
 git add CHANGELOG.md desktop mobile
-git commit -m "Release 0.8.1"
-git tag v0.8.1
+git commit -m "Release 1.0.1"
+git tag v1.0.1
 git push origin main
-git push origin v0.8.1
+git push origin v1.0.1
 ```
 
 The [release workflow](.github/workflows/release.yml) rejects mismatched tags, version files and missing changelog entries. It signs one APK, embeds it in both installers on native runners and publishes the three files and checksums with the matching changelog notes. The [checks workflow](.github/workflows/checks.yml) runs on pull requests and pushes to main without signing credentials.
