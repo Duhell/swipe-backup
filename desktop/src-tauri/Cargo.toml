@@ -1,6 +1,6 @@
 [package]
 name = "swipe-backup"
-version = "0.5.0"
+version = "0.6.0"
 description = "Receive photo and video backups from Android over local Wi-Fi"
 authors = ["Swipe Backup"]
 edition = "2024"

@@ -2,6 +2,23 @@
 
 Each tagged version has a dated entry. The release workflow publishes the matching section as the GitHub release notes.
 
+## 0.6.0 - 2027-01-02
+
+### Review on Android
+
+- Choose one or more albums, see how many files remain, and resume with the same filters after restarting.
+- Open **Skipped** to browse kept photos and videos by modification date. Select multiple files and queue them together. The gallery imports available v0.5.0 skips and keeps new skips beyond the 50-card rewind limit.
+
+### Verified duplicates
+
+- The desktop receiver reuses identical files in the backup folder, even under a different name. Same-name files with different contents still get separate copies. Detection happens after upload, so it saves disk space but still uses Wi-Fi and temporary storage.
+- **Already on PC** marks a SHA-256 match. Before removing a duplicate, Android rechecks the PC copy and the unchanged phone original. If the PC copy cannot be verified, the original stays on the phone and the job can be retried.
+
+### Updating
+
+- Update both apps for duplicate protection. Install the desktop receiver first, then use its QR code to download the signed Android update. Keep using trusted Wi-Fi for unencrypted transfers.
+- Swipe Backup is now licensed under MIT. Manrope retains its SIL Open Font License.
+
 ## 0.5.0 - 2027-01-01
 
 ### Review on Android
