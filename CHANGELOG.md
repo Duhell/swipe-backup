@@ -2,6 +2,23 @@
 
 Each tagged version has a dated entry. The release workflow publishes the matching section as the GitHub release notes.
 
+## 0.7.0 - 2027-01-02
+
+### Organize backups
+
+- Choose one folder, year, month or album in the desktop app. The default keeps the existing layout. New settings leave older files in place.
+- SHA-256 duplicate checks and removal checks cover the backup folder and matching organization folders.
+
+### Transfers and storage
+
+- See transfer speed, estimated time remaining and free space on Android and desktop. Both apps warn below 1 GiB free. The receiver checks available space before saving.
+- Interrupted transfers pause and restart automatically when the original receiver reconnects. Android checks briefly in the background and continues when you reopen the app. After three interrupted retries, retry manually in Queue.
+- Paused jobs remember the receiver ID. Pair again with the current PIN after a desktop restart or address change. Uploads restart from the beginning and still require verification before deletion.
+
+### Updating
+
+Update the desktop first and scan its QR code to install the signed APK. Use v0.7.0 on both devices for automatic reconnects and storage reporting. Older queue entries without a receiver ID need manual retry on failure. Use trusted Wi-Fi because transfers are unencrypted.
+
 ## 0.6.0 - 2027-01-02
 
 ### Review on Android
