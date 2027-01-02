@@ -223,6 +223,17 @@ public class BackupPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openReleases(PluginCall call) {
+        try {
+            getActivity().startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/Duhell/swipe-backup/releases/latest")));
+            call.resolve();
+        } catch (RuntimeException e) {
+            call.reject("Could not open browser.");
+        }
+    }
+
+    @PluginMethod
     public void openMedia(PluginCall call) {
         try {
             Library.Item item = library.current(call.getString("key"));

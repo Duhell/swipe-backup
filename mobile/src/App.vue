@@ -1,7 +1,9 @@
 <script setup>
+import Updates from '../../shared/Updates.vue'
+import { version } from '../package.json'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { transferStats, lowSpace, albumLabel, albumTitle, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
+import { pollDelay, transferStats, lowSpace, albumLabel, albumTitle, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
 import Gallery from './Gallery.vue'
 import Icon from './Icon.vue'
 import icon from './icon.png'
@@ -9,6 +11,8 @@ import icon from './icon.png'
 const phone = registerPlugin('Backup')
 const status = ref({})
 const screen = ref('start')
+const reviewButtons = ref(localStorage.getItem('reviewButtons') === 'true')
+watch(reviewButtons, value => localStorage.setItem('reviewButtons', String(value)))
 const busy = ref(false)
 const stats = reactive({ remaining: 0, kept: 0 })
 const albums = ref([])
@@ -67,7 +71,7 @@ const selection = ref([])
 const cleaning = ref(false)
 const queueLabel = computed(() => transferLabel(queue.value))
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
-let pairLink, pendingLink, pointer, timer, polling, lastSwipe = 0, messageTimer
+let pairLink, pendingLink, pointer, timer, polling, pollAgain, lastSwipe = 0, messageTimer
 
 function message(text) {
   notice.value = text
@@ -79,7 +83,7 @@ function navigate(page) {
   error.value = notice.value = ''
   resetDrag()
   screen.value = page
-  if (page === 'queue') poll()
+  if (page === 'queue' || page === 'deck') poll()
 }
 
 async function refresh(request = false) {
@@ -264,7 +268,13 @@ function leave(element, done) {
 }
 
 async function poll() {
-  if (polling || document.hidden) return
+  clearTimeout(timer)
+  if (document.hidden) return
+  if (polling) {
+    pollAgain = true
+    return
+  }
+  pollAgain = false
   polling = true
   try {
     // A tab change during a native query can otherwise replace visible rows with counts.
@@ -283,7 +293,10 @@ async function poll() {
     })) await cleanup(true)
   } catch (e) {
     error.value = e.message
-  } finally { polling = false }
+  } finally {
+    polling = false
+    if (!document.hidden) timer = setTimeout(poll, pollAgain ? 0 : pollDelay(queue.value))
+  }
 }
 
 async function cleanup(automatic) {
@@ -298,7 +311,8 @@ async function cleanup(automatic) {
   } finally {
     cleaning.value = false
     if (!deck.cards.length && stats.remaining && screen.value === 'deck') await refresh()
-    poll()
+    // Automatic cleanup runs inside poll(), which already schedules a follow-up.
+    if (!automatic) poll()
   }
 }
 
@@ -396,12 +410,15 @@ function finish(event) {
   else if (mediaTap(dx, dy)) openMedia()
 }
 
-function visibility() {
-  if (document.hidden) resetDrag()
-  else if (screen.value !== 'pair' && !cleaning.value) {
-    nextProbe = 0
-    refresh()
+async function visibility() {
+  if (document.hidden) {
+    clearTimeout(timer)
+    resetDrag()
+    return
   }
+  nextProbe = 0
+  if (screen.value !== 'pair' && !cleaning.value) await refresh()
+  poll()
 }
 
 onMounted(async () => {
@@ -410,10 +427,9 @@ onMounted(async () => {
   await refresh()
   pairLink = await phone.addListener('pairLink', showPair)
   await poll()
-  timer = setInterval(poll, 700)
 })
 onUnmounted(() => {
-  clearInterval(timer)
+  clearTimeout(timer)
   clearTimeout(messageTimer)
   pairLink?.remove()
   document.removeEventListener('visibilitychange', visibility)
@@ -498,7 +514,10 @@ onUnmounted(() => {
              :paired="!!status.address" :busy="busy" :revision="revision"
              @back="navigate('deck')" @pair="showPair()" @queue="queueSkipped"/>
 
-    <section v-else-if="screen === 'deck'" class="deck">
+    <section v-else-if="screen === 'deck'" class="deck" aria-label="Review">
+      <span class="review-announcement" role="status" aria-atomic="true">
+        {{ card ? (deck.cursor >= 0 ? 'Rewound. ' : '') + (card.video ? 'Video ' : 'Photo ') + card.name + '. ' + stats.remaining + ' left.' : busy ? 'Loading' : 'All caught up' }}
+      </span>
       <div class="library-bar">
         <button :disabled="busy || cleaning" @click="draft = filters.filter(id => albums.some(a => a.id === id)); navigate('albums')">
           <span>{{ albumLabel(filters) }}</span><Icon name="next"/>
@@ -508,8 +527,8 @@ onUnmounted(() => {
       </div>
       <template v-if="card">
         <div class="stage" role="group" tabindex="0" aria-label="Swipe left to keep, right to back up, down to rewind. Tap to open."
-            @keydown.down.prevent="goBack" @keydown.enter.self.prevent="openMedia"
-            @keydown.left.prevent="decide('keep')" @keydown.right.prevent="decide('move')"
+            @keydown.down.self.prevent="!$event.repeat && goBack()" @keydown.enter.self.prevent="!$event.repeat && openMedia()"
+            @keydown.left.self.prevent="!$event.repeat && decide('keep')" @keydown.right.self.prevent="!$event.repeat && decide('move')"
             @pointerdown="start" @pointermove="drag" @pointerup="finish" @pointercancel="finish" @lostpointercapture="finish">
           <TransitionGroup :css="false" @leave="leave">
             <article v-for="(item, i) in photos.slice(0,2)" :key="item.key" :data-key="item.key"
@@ -519,6 +538,7 @@ onUnmounted(() => {
                 <img v-if="item.preview" :src="item.preview" :alt="item.name" draggable="false">
                 <span v-else-if="item.missing && !item.video">Preview unavailable</span>
                 <div v-else-if="!item.video" class="mark loading" aria-label="Loading preview"><Icon name="deck"/></div>
+                <button v-if="!i && !item.video" class="open-photo" :aria-label="'Open photo ' + item.name" @click.stop="openMedia"></button>
                 <button v-if="!i && item.video" class="play" aria-label="Play video" @click.stop="openMedia">
                   <Icon name="play"/>
                 </button>
@@ -536,10 +556,16 @@ onUnmounted(() => {
             </article>
           </TransitionGroup>
         </div>
-        <div class="hints">
-          <span><Icon name="left"/>Keep</span>
+        <div class="hints" :class="{ tappable: reviewButtons }">
+          <button v-if="reviewButtons" :disabled="busy || playing || !(card.preview || card.missing)" @click="decide('keep')">
+            <Icon name="left"/>Keep
+          </button>
+          <span v-else><Icon name="left"/>Keep</span>
           <button :disabled="!canRewind" @click="goBack"><Icon name="down"/>Rewind</button>
-          <span>Back up<Icon name="right"/></span>
+          <button v-if="reviewButtons" :disabled="busy || playing || !(card.preview || card.missing)" @click="decide('move')">
+            Back up<Icon name="right"/>
+          </button>
+          <span v-else>Back up<Icon name="right"/></span>
         </div>
       </template>
       <div v-else class="empty end" @pointerdown="start" @pointermove="drag"
@@ -567,6 +593,12 @@ onUnmounted(() => {
         <button class="rowlink" @click="refresh(true)"><Icon name="deck"/><span>Photo access<small>{{ status.limited ? 'Selected photos and videos' : 'All photos and videos' }}</small></span><Icon name="next"/></button>
         <button class="rowlink" @click="refresh().then(ok => ok && message('Library refreshed'))"><Icon name="refresh"/>Refresh library</button>
       </div>
+      <div class="panel">
+        <label class="switch">Review buttons
+          <q-toggle v-model="reviewButtons" color="primary" aria-label="Review buttons"/>
+        </label>
+        <p>Turn the Keep and Back up hints into buttons. You can still swipe.</p>
+      </div>
       <h3>After backup</h3>
       <div class="panel">
         <label class="switch">Delete automatically
@@ -574,8 +606,9 @@ onUnmounted(() => {
              aria-label="Delete automatically" @update:model-value="value => { dialog = value ? 'enable' : 'disable'; if (!value) confirm() }" />
         </label>
         <p v-if="!status.supportsAuto">Android 11 requires confirmation. Remove verified originals together from Queue.</p>
-        <p v-else>{{ status.auto ? 'New backups, including gallery selections, permanently remove the original after the PC verifies the backup. Return to Review to finish pending removals.' : 'Keep originals until you choose to remove verified backups in Queue.' }}</p>
+        <p v-else>{{ status.auto ? 'New backups, including button taps and gallery selections, permanently remove the original after the PC verifies the backup. Return to Review to finish pending removals.' : 'Keep originals until you choose to remove verified backups in Queue.' }}</p>
       </div>
+      <Updates class="panel" :version="version" :open-releases="() => phone.openReleases()" />
     </section>
 
     <section v-else class="page">
@@ -592,7 +625,7 @@ onUnmounted(() => {
       <div v-if="queue.active" class="live">
         <strong>{{ transferStats(queue) }}</strong>
         <span>{{ queue.progress }}%</span>
-        <q-linear-progress :value="queue.progress/100" />
+        <q-linear-progress aria-label="Backup progress" :value="queue.progress/100" />
       </div>
       <p v-if="cleaning" role="status">Checking originals and PC copies…</p>
       <div class="panel" v-if="queue.saved">
@@ -618,7 +651,7 @@ onUnmounted(() => {
         </template>
       </div>
     </section>
-    <nav v-if="['deck','queue','settings'].includes(screen)">
+    <nav aria-label="Main" v-if="['deck','queue','settings'].includes(screen)">
       <button v-for="page in ['deck','queue','settings']" :key="page" @click="navigate(page)"
            :aria-current="screen === page ? 'page' : undefined">
         <span class="nav-icon"><Icon :name="page"/></span>
@@ -626,27 +659,27 @@ onUnmounted(() => {
       </button>
     </nav>
 
-    <q-dialog :model-value="!!dialog" @hide="dialog = ''">
+    <q-dialog aria-labelledby="confirm-title" :model-value="!!dialog" @hide="dialog = ''">
       <div class="confirm">
         <template v-if="dialog === 'forget'">
-          <h3>Forget this PC?</h3>
+          <h3 id="confirm-title">Forget this PC?</h3>
           <p>This removes the pairing on this phone and disables automatic deletion. For full revocation, also remove phone {{ status.device }} in desktop Settings.</p>
         </template>
         <template v-else-if="dialog === 'enable'">
-          <h3>Delete after verification?</h3>
-          <p>For new swipes and gallery backups, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
+          <h3 id="confirm-title">Delete after verification?</h3>
+          <p>For new swipes, button taps and gallery backups, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
           <p>Transfers are encrypted. Make sure you trust the paired PC.</p>
         </template>
         <template v-else-if="dialog === 'batch'">
-          <h3>Back up {{ selection.length }} and remove originals?</h3>
+          <h3 id="confirm-title">Back up {{ selection.length }} and remove originals?</h3>
           <p>Automatic deletion is on. Each original will be permanently removed from this phone after verification on the PC.</p>
         </template>
         <template v-else-if="dialog === 'delete'">
-          <h3>Remove {{ selection.length }} originals?</h3>
+          <h3 id="confirm-title">Remove {{ selection.length }} originals?</h3>
           <p v-if="hasLegacy" class="warning">Some older copies were checked by size only. Check them on your PC first.</p>
           <p>This permanently deletes the selected files from your phone. Your PC copies stay in the backup folder.</p>
         </template>
-        <template v-else><h3>Keep copies on this phone?</h3><p>Clear {{ selection.length }} saved backups from the list without deleting any files.</p></template>
+        <template v-else><h3 id="confirm-title">Keep copies on this phone?</h3><p>Clear {{ selection.length }} saved backups from the list without deleting any files.</p></template>
         <div class="tools">
           <q-btn flat no-caps label="Cancel" @click="dialog = ''"/>
           <q-btn unelevated no-caps :color="dialog === 'delete' ? 'negative' : 'primary'" :label="dialog === 'forget' ? 'Forget' : dialog === 'batch' ? 'Back up' : dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>

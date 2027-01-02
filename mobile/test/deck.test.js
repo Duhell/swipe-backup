@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { transferStats, lowSpace, albumLabel, groupSkipped, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
+import { pollDelay, transferStats, lowSpace, albumLabel, groupSkipped, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
 
 test('taps, short drags and vertical scrolling cannot send a file', () => {
   assert.equal(direction(0, 0, 320), null)
@@ -142,4 +142,12 @@ test('unknown capacity is distinct from a full disk', () => {
   assert.equal(lowSpace(1024 ** 3 - 1), true)
   assert.equal(lowSpace(1024 ** 3), false)
   assert.equal(size(1024 ** 4), '1.0 TB')
+})
+
+test('idle queues back off while transfers and automatic cleanup stay responsive', () => {
+  assert.equal(pollDelay({ saved: 10 }), 4000)
+  assert.equal(pollDelay({ waiting: 1 }), 1500)
+  for (const key of ['queued', 'active', 'automatic']) {
+    assert.equal(pollDelay({ waiting: 1, [key]: 1 }), 700)
+  }
 })

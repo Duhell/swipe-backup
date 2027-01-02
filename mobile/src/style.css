@@ -192,3 +192,16 @@ main > p[role=alert],.job p { color:var(--danger); background:#ffede4 }
 .fingerprint { background:var(--mint); border-radius:12px; text-align:center; padding:14px 5px; font:700 19px/1.5 monospace; color:var(--pine) }
 .verify { display:flex; align-items:center; gap:10px; min-height:44px; font-weight:700 }
 .verify input { width:22px; height:22px; accent-color:var(--pine) }
+.hints.tappable { padding:3px 0; gap:2px }
+.hints.tappable button { border-radius:12px; min-height:44px; flex:1 1 0; padding:0 3px }
+.hints.tappable button:first-child { color:var(--iris); background:#ede8ff }
+.hints.tappable button:last-child { color:var(--pine); background:var(--mint) }
+.hints.tappable button:disabled { opacity:.68 }
+.updates.panel p { padding-bottom:0 }
+.tiles button:focus-visible { outline:3px solid white; outline-offset:-6px; box-shadow:inset 0 0 0 7px var(--pine) }
+@media(prefers-reduced-motion:reduce) {
+  button:active,article.behind { transform:none }
+}
+.review-announcement { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.open-photo { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+.open-photo:focus-visible { outline-color:white; outline-offset:-5px }

@@ -1,4 +1,6 @@
 <script setup>
+import Updates from '../../shared/Updates.vue'
+import { version } from '../package.json'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { QrcodeSvg } from 'qrcode.vue'
@@ -49,20 +51,32 @@ const files = computed(() => (state.value?.recent || []).filter(file => {
   return filter.value === 'All' || (filter.value === 'Videos') === video
 }))
 
-let timer, copyTimer
+let timer, copyTimer, request = 0
 async function refresh() {
+  const id = ++request
+  clearTimeout(timer)
+  if (document.hidden) return
   try {
-    state.value = await invoke('snapshot')
+    const next = await invoke('snapshot')
+    if (id !== request) return
+    state.value = next
     fetchError.value = ''
   } catch {
-    fetchError.value = 'Unable to reach the desktop receiver.'
+    if (id === request) fetchError.value = 'Unable to reach the desktop receiver.'
+  } finally {
+    if (id === request) timer = setTimeout(refresh, state.value?.progress ? 800 : 2500)
   }
 }
 onMounted(() => {
+  document.addEventListener('visibilitychange', refresh)
   refresh()
-  timer = setInterval(() => { if (!document.hidden) refresh() }, 800)
 })
-onUnmounted(() => { clearInterval(timer); clearTimeout(copyTimer) })
+onUnmounted(() => {
+  request++
+  clearTimeout(timer)
+  clearTimeout(copyTimer)
+  document.removeEventListener('visibilitychange', refresh)
+})
 
 async function folder(command, args) {
   choosing.value = true
@@ -147,7 +161,7 @@ function eta({ remaining, speed }) {
           <QrcodeSvg :value="link" :size="111" :margin="4" level="M" foreground="#143d35" />
           <span>Scan to pair<small>{{ state.installer ? 'Open or download the Android app' : 'Open the Android app' }}</small></span>
         </button>
-        <small class="connection" v-if="!error">{{ state.paired ? 'Secure pairing verified' : 'Waiting for connection…' }}</small>
+        <small class="connection" role="status" v-if="!error">{{ state.paired ? 'Secure pairing verified' : 'Waiting for connection…' }}</small>
       </section>
       <div class="activity">
         <section class="folder">
@@ -178,7 +192,7 @@ function eta({ remaining, speed }) {
           </div>
           <div v-if="state.progress" class="meter">
             <strong>Receiving · {{ eta(state.progress) }}</strong>
-            <progress :max="state.progress.total" :value="state.progress.total - state.progress.remaining"/>
+            <progress aria-label="Receiving files" :max="state.progress.total" :value="state.progress.total - state.progress.remaining"/>
           </div>
           <p class="error" v-if="folderError" role="alert">{{ folderError }}</p>
         </section>
@@ -197,7 +211,7 @@ function eta({ remaining, speed }) {
             <strong>No {{ filter === 'All' ? 'files' : filter.toLowerCase() }} yet</strong>
             <p>{{ filter === 'All' ? 'Photos and videos you back up will appear here.' : 'Try another filter or back up a new file.' }}</p>
           </div>
-          <ul v-else>
+          <ul v-else tabindex="0" aria-label="Recently received files">
             <li v-for="(file, index) in files" :key="index">
               <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>
               <bdi>{{ file.name }}</bdi>
@@ -219,13 +233,14 @@ function eta({ remaining, speed }) {
       <h2>Settings</h2>
       <label><input type="checkbox" v-model="privacy"> Hide pairing details</label>
       <label><input type="checkbox" v-model="clock24"> Use 24-hour time</label>
+      <Updates :version="version" :open-releases="() => invoke('open_releases')" />
       <h3>Trusted phones</h3>
       <p v-if="!state?.devices.length">Paired phones will appear here.</p>
       <p v-else>Match the ID in Android Settings. Revoking access keeps saved files and requires a new pairing.</p>
       <div class="trusted" v-for="[id,name] in state?.devices" :key="id">
         <div><strong>{{ name }}</strong><small>{{ id }}</small></div>
         <button v-if="revoking === id" @click="revoking = ''">Cancel</button>
-        <button class="revoke" @click="revoke(id)">{{ revoking === id ? 'Confirm' : 'Revoke' }}</button>
+        <button class="revoke" :aria-label="(revoking === id ? 'Confirm revocation for ' : 'Revoke access for ') + name + ' ' + id" @click="revoke(id)">{{ revoking === id ? 'Confirm' : 'Revoke' }}</button>
       </div>
       <p v-if="trustError" role="alert">{{ trustError }}</p>
       <button @click="settings.close()">Done</button>

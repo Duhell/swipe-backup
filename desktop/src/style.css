@@ -91,3 +91,5 @@ dialog h3 { margin:22px 0 4px }
 .trusted div { margin-right:auto }
 .trusted button { padding:4px 9px; margin:0 }
 .trusted .revoke { background:white; color:#9a342a }
+dialog .updates { padding-bottom:10px; border-bottom:1px solid #e0e8e3 }
+select:focus-visible,input:focus-visible,ul:focus-visible { outline:3px solid #206451; outline-offset:2px }

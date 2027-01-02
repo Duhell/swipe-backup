@@ -94,3 +94,9 @@ export function transferStats({ speed, remaining, progress }) {
 export function lowSpace(bytes) {
   return Number.isFinite(bytes) && bytes >= 0 && bytes < 1024 ** 3
 }
+
+// Active jobs and pending cleanup need quick feedback. Idle queues rarely change.
+export function pollDelay(queue) {
+  if (queue.active || queue.queued || queue.automatic) return 700
+  return queue.waiting ? 1500 : 4000
+}

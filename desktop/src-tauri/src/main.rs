@@ -117,6 +117,26 @@ fn set_layout(state: State<Desktop>, layout: storage::Layout) -> Result<(), Stri
 }
 
 #[tauri::command]
+async fn open_releases() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut opener = std::process::Command::new("rundll32.exe");
+    #[cfg(target_os = "windows")]
+    opener.arg("url.dll,FileProtocolHandler");
+    #[cfg(target_os = "linux")]
+    let mut opener = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut opener = std::process::Command::new("open");
+    let status = opener
+        .arg("https://github.com/Duhell/swipe-backup/releases/latest")
+        .status()
+        .map_err(|e| e.to_string())?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "Could not open browser".into())
+}
+
+#[tauri::command]
 async fn open_folder(state: State<'_, Desktop>) -> Result<(), String> {
     let folder = state.receiver.folder.lock().unwrap().clone();
     if !folder.is_dir() {
@@ -270,7 +290,8 @@ fn main() {
             set_layout,
             revoke,
             choose_folder,
-            open_folder
+            open_folder,
+            open_releases
         ])
         .run(tauri::generate_context!())
         .expect("Could not start Swipe Backup");

@@ -25,7 +25,15 @@ Open the [release downloads](https://github.com/Duhell/swipe-backup/releases/lat
 
 Each release includes `SHA256SUMS`. On Linux, use `sha256sum --ignore-missing -c SHA256SUMS` in the download directory. On Windows, compare the output of `Get-FileHash .\Swipe-Backup-*.exe` with the matching entry.
 
-**Updating** — Upgrade the desktop first and update Android before pairing. Both apps must be v0.8.0 or newer. The old HTTP backup API is disabled. On upgrade, Android discards the old PIN and disarms automatic removal for existing jobs. Pair once to resume with the same PC. Quit older receivers from the tray before launching the new version. Closing the window leaves the receiver running. Existing folder settings are retained. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
+### Check for updates
+
+On Android or desktop, go to **Settings → App updates** to see the installed version. Choose **Check for updates** to compare it with the latest stable release. If an update is available, choose **View release on GitHub** and download the installer for your device. Installing updates is manual.
+
+Checking contacts GitHub’s public API only when you ask. GitHub receives standard network information such as your IP address. The request omits cookies, pairing details, file names and photos. Local backups work without internet access.
+
+Let active transfers finish, then quit the old desktop receiver from the tray before installing the update. Closing its window keeps it running. Upgrade Android in place with the signed APK from GitHub or the updated receiver’s QR page. Upgrading from v0.8.0 keeps your pairing, queue, review history and folder settings.
+
+**Coming from before v0.8.0?** Update both apps and pair once to switch to encrypted transfers. Android discards the old PIN and disarms automatic removal for existing jobs. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
 
 **Previously installed a development build?** Android requires the same signing key for in-place updates. The public APK uses a separate release key. Finish pending backups and verify your copies before switching. Uninstalling a debug build clears pairing, queue and review history. Keep using builds signed by the same development key if you need to retain those records.
 
@@ -50,6 +58,12 @@ For a local build without a bundled APK, install the Android app separately. Pai
 3. Pair by QR or tap **Pair PC** and enter the displayed IPv4 address including its port. Follow the [fingerprint check](#scan-to-install-or-pair).
 4. On **Review**, tap a photo to open it fullscreen. Pinch or double-tap to zoom and drag to pan. Tap once to hide or show the close control. Use Close or Android Back to return to the same photo. Tap a video to play it locally. Tap again for pause and seek controls. Close the player to return to the same card. Swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
 5. **Queue** shows progress, verified copies and failures. Transfers run one at a time in an Android data-sync foreground service, including while the app is minimized. Pending entries persist in SQLite and resume when the app reopens. Retry failures with the original PC paired. With the v0.6.0 or newer receiver, retries reuse matching files. **Already on PC** means the receiver verified an existing copy.
+
+### Review without swiping
+
+Turn on **Settings → Review buttons** to tap **Keep**, **Rewind** and **Back up** below the preview. The buttons use the same queue and deletion settings as swipes. Turn the setting off to return to compact swipe hints. Rewind is always tappable when a skip is available.
+
+With a keyboard, focus the preview and use Left to keep, Right to back up, Down to rewind and Enter to open the photo or video. Release the key before the next action.
 
 ### Organize new backups on the PC
 
@@ -83,7 +97,7 @@ Only skips made from v0.5.0 onward are recorded in order. Files that have change
 
 By default the app keeps verified originals on the phone. Open **Queue** to remove up to 100 verified originals at once, or choose **Keep copies** to clear verified entries without deleting files. Failed transfers never qualify for deletion.
 
-On Android 12 or newer, turn on **Settings → Delete automatically**, confirm and grant Android media management access. Only new right swipes and confirmed gallery backups qualify. The app requires HTTP 201, `saved: true`, the original byte count and a matching SHA-256 checksum. It then rechecks the original MediaStore identity and modification generation before asking Android to permanently delete it. Removals are grouped between swipes on the Review screen. If you minimize the app, return to Review to finish removals. Turning the switch off disarms pending automatic removals. System access can also be revoked in Android settings.
+On Android 12 or newer, turn on **Settings → Delete automatically**, confirm and grant Android media management access. Only new right swipes, **Back up** taps and confirmed gallery backups qualify. The app requires HTTP 201, `saved: true`, the original byte count and a matching SHA-256 checksum. It then rechecks the original MediaStore identity and modification generation before asking Android to permanently delete it. Removals are grouped between swipes on the Review screen. If you minimize the app, return to Review to finish removals. Turning the switch off disarms pending automatic removals. System access can also be revoked in Android settings.
 
 ### Duplicate detection
 
