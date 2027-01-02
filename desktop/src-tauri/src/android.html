@@ -20,10 +20,9 @@ small { display:block; margin-top:20px }
   <p>Connect to <strong id="pc"></strong> on the same trusted Wi-Fi.</p>
   <a id="open" hidden>Open Swipe Backup</a>
   <a id="download" href="/SwipeBackup.apk" download>Download Android app</a>
-  <small id="help">Android 11 or newer · Android installer from your PC. After installing, return here and tap Open Swipe Backup. Check the PC address before pairing.</small>
+  <small id="help">Android 11 or newer · Android installer from your PC. After installing, return here and tap Open Swipe Backup. Compare the fingerprint in the app with the one on the PC. Enter the PIN only in the Android app.</small>
 </main>
 <script>
-  const pin = location.hash.slice(1)
   const address = location.hostname + ':' + (location.port || '80')
   document.getElementById('pc').textContent = address
   const openApp = document.getElementById('open')
@@ -33,8 +32,8 @@ small { display:block; margin-top:20px }
     download.hidden = true
     document.getElementById('help').textContent = 'This desktop build does not include the Android installer. Pair manually if you already have the app.'
   }
-  if (/^[0-9]{6}$/.test(pin)) {
-    const query = 'pair?address=' + encodeURIComponent(address) + '&pin=' + pin
+  if (location.hostname) {
+    const query = 'pair?address=' + encodeURIComponent(address)
     const fallback = available ? 'S.browser_fallback_url=' + encodeURIComponent(download.href) + ';' : ''
     openApp.href = /Chrome\//.test(navigator.userAgent)
       ? 'intent://' + query + '#Intent;scheme=swipebackup;package=app.swipebackup.mobile;' + fallback + 'end'

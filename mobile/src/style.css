@@ -189,3 +189,6 @@ main > p[role=alert],.job p { color:var(--danger); background:#ffede4 }
 .live { grid-template-columns:1fr auto; gap:8px; background:var(--mint); border-radius:14px }
 .live .q-linear-progress { grid-column:1/-1 }
 .paused { padding:12px; border-radius:12px; background:#eeeafa; color:var(--iris) }
+.fingerprint { background:var(--mint); border-radius:12px; text-align:center; padding:14px 5px; font:700 19px/1.5 monospace; color:var(--pine) }
+.verify { display:flex; align-items:center; gap:10px; min-height:44px; font-weight:700 }
+.verify input { width:22px; height:22px; accent-color:var(--pine) }

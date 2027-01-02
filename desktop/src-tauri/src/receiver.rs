@@ -1,4 +1,4 @@
-use crate::{meter::Meter, storage};
+use crate::{meter::Meter, storage, trust::Trust};
 use axum::{
     Json, Router,
     body::Body,
@@ -38,15 +38,13 @@ pub struct Receiver {
     pub meter: Meter,
     pub folder: Mutex<PathBuf>,
     pub recent: Mutex<VecDeque<Receipt>>,
-    pub pin: String,
+    pub trust: Mutex<Trust>,
     pub paired: Mutex<bool>,
-    failures: Mutex<VecDeque<Instant>>,
     publish: Mutex<()>,
 }
 
 impl Receiver {
     pub fn new(folder: PathBuf) -> Self {
-        let random = getrandom::u32().expect("OS randomness unavailable");
         Self {
             id: format!(
                 "{:016x}{:016x}",
@@ -58,23 +56,14 @@ impl Receiver {
             meter: Meter::default(),
             folder: Mutex::new(folder),
             recent: Mutex::default(),
-            pin: format!("{:06}", random % 1_000_000),
+            trust: Mutex::default(),
             paired: Mutex::default(),
-            failures: Mutex::default(),
             publish: Mutex::default(),
         }
     }
 
-    fn check_pin(&self, headers: &HeaderMap) -> Result<(), Status> {
-        let mut attempts = self.failures.lock().unwrap();
-        attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
-        if attempts.len() >= 10 {
-            return Err(Status::TOO_MANY_REQUESTS);
-        }
-        if headers.get("authorization").and_then(|v| v.to_str().ok())
-            != Some(&format!("Bearer {}", self.pin))
-        {
-            attempts.push_back(Instant::now());
+    fn authorize(&self, headers: &HeaderMap) -> Result<(), Status> {
+        if !self.trust.lock().unwrap().authorized(headers) {
             return Err(Status::UNAUTHORIZED);
         }
         if let Some(id) = headers.get("x-swipe-receiver")
@@ -86,10 +75,26 @@ impl Receiver {
     }
 }
 
-pub fn routes(receiver: Arc<Receiver>) -> Router {
+pub fn public_routes(certificate: Vec<u8>) -> Router {
     Router::new()
         .route("/android", get(android))
         .route("/SwipeBackup.apk", get(installer))
+        .route(
+            "/certificate",
+            get(
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+                    if !is_local(peer.ip()) {
+                        return Err(Status::FORBIDDEN);
+                    }
+                    Ok(([("cache-control", "no-store")], certificate))
+                },
+            ),
+        )
+}
+
+pub fn secure_routes(receiver: Arc<Receiver>) -> Router {
+    Router::new()
+        .route("/v1/enroll", post(enroll))
         .route("/v1/pair", get(pair))
         .route("/v1/duplicates/{bytes}", post(duplicate))
         .route("/v1/files/{name}", post(upload))
@@ -197,6 +202,30 @@ fn storage_error(error: io::Error) -> Status {
     Status::INSUFFICIENT_STORAGE
 }
 
+async fn enroll(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(receiver): State<Arc<Receiver>>,
+    headers: HeaderMap,
+) -> Result<(Status, HeaderMap), Status> {
+    if !is_local(peer.ip()) {
+        return Err(Status::FORBIDDEN);
+    }
+    let pin = headers
+        .get("x-swipe-pin")
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or("");
+    let name = headers
+        .get("x-swipe-phone")
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or("");
+    let (token, id) = receiver.trust.lock().unwrap().enroll(pin, name)?;
+    let mut out = HeaderMap::new();
+    out.insert("cache-control", "no-store".parse().unwrap());
+    out.insert("x-swipe-token", token.parse().unwrap());
+    out.insert("x-swipe-device", id.parse().unwrap());
+    Ok((Status::NO_CONTENT, out))
+}
+
 async fn pair(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(receiver): State<Arc<Receiver>>,
@@ -205,7 +234,7 @@ async fn pair(
     if !is_local(peer.ip()) {
         return Err(Status::FORBIDDEN);
     }
-    receiver.check_pin(&headers)?;
+    receiver.authorize(&headers)?;
     *receiver.paired.lock().unwrap() = true;
     if let Ok(free) = number(&headers, "x-swipe-phone-free") {
         *receiver.phone.lock().unwrap() = Some((Instant::now(), free));
@@ -283,7 +312,7 @@ async fn duplicate(
     if !is_local(peer.ip()) {
         return Err(Status::FORBIDDEN);
     }
-    receiver.check_pin(&headers)?;
+    receiver.authorize(&headers)?;
     let hash = headers
         .get("x-swipe-sha256")
         .and_then(|v| v.to_str().ok())
@@ -297,6 +326,7 @@ async fn duplicate(
         .await
         .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
         .map_err(storage_error)?;
+    receiver.authorize(&headers)?;
     Ok(if found.is_some() {
         Status::NO_CONTENT
     } else {
@@ -314,7 +344,7 @@ async fn upload(
     if !is_local(peer.ip()) {
         return Err(Status::FORBIDDEN);
     }
-    receiver.check_pin(&headers)?;
+    receiver.authorize(&headers)?;
     let bytes = number(&headers, "content-length")?;
     let modified = UNIX_EPOCH
         .checked_add(Duration::from_millis(number(&headers, "x-modified-ms")?))
@@ -349,6 +379,10 @@ async fn upload(
         .map_err(|_| Status::REQUEST_TIMEOUT)?
     {
         let chunk = chunk.map_err(|_| Status::BAD_REQUEST)?;
+        // Bound the amount of data we continue accepting after a phone is revoked.
+        if (total >> 20) != ((total + chunk.len() as u64) >> 20) {
+            receiver.authorize(&headers)?;
+        }
         total += chunk.len() as u64;
         if total > bytes {
             return Err(Status::BAD_REQUEST);
@@ -362,6 +396,7 @@ async fn upload(
         return Err(Status::BAD_REQUEST);
     }
 
+    receiver.authorize(&headers)?;
     let temp = NamedTempFile::from_parts(file.into_inner().into_std().await, path);
     let sha256 = format!("{:x}", digest.finalize());
     let hash = sha256.clone();
@@ -385,6 +420,7 @@ async fn upload(
     .await
     .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
     .map_err(storage_error)?;
+    receiver.authorize(&headers)?;
     let receipt = Receipt {
         saved: true,
         sha256,
@@ -466,6 +502,7 @@ mod tests {
             );
             let page = android(ConnectInfo(local)).await.unwrap().0;
             assert!(page.contains("swipebackup://"));
+            assert!(!page.contains("pin="));
             assert!(!page.contains("__APK_AVAILABLE__"));
             let response = installer(ConnectInfo(local)).await;
             if has_installer() {
@@ -502,14 +539,47 @@ mod tests {
         assert!(media_name("comp.mp4"));
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn plaintext_listener_has_no_backup_routes() {
+        use tower::ServiceExt;
+        for (method, path) in [
+            ("POST", "/v1/enroll"),
+            ("GET", "/v1/pair"),
+            ("POST", "/v1/files/test.jpg"),
+            ("POST", "/v1/duplicates/1"),
+        ] {
+            let req = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let response = public_routes(vec![]).oneshot(req).await.unwrap();
+            assert_eq!(response.status(), Status::NOT_FOUND);
+        }
+    }
+
+    #[test]
+    fn pin_is_never_a_transfer_credential() {
+        let receiver = Receiver::new(PathBuf::new());
+        let mut headers = HeaderMap::new();
+        let pin = receiver.trust.lock().unwrap().pin.clone();
+        headers.insert("authorization", format!("Bearer {pin}").parse().unwrap());
+        assert_eq!(receiver.authorize(&headers), Err(Status::UNAUTHORIZED));
+    }
+
     #[test]
     fn invalid_pin_attempts_are_limited() {
-        let receiver = Receiver::new(PathBuf::new());
-        let headers = HeaderMap::new();
+        let mut trust = Trust::default();
         for _ in 0..10 {
-            assert_eq!(receiver.check_pin(&headers), Err(Status::UNAUTHORIZED));
+            assert_eq!(trust.enroll("bad", "phone"), Err(Status::UNAUTHORIZED));
         }
-        assert_eq!(receiver.check_pin(&headers), Err(Status::TOO_MANY_REQUESTS));
+        assert_eq!(trust.enroll("bad", "phone"), Err(Status::TOO_MANY_REQUESTS));
+    }
+
+    fn token(receiver: &Receiver) -> String {
+        let mut trust = receiver.trust.lock().unwrap();
+        let pin = trust.pin.clone();
+        trust.enroll(&pin, "test").unwrap().0
     }
 
     #[test]
@@ -529,9 +599,10 @@ mod tests {
             Err(Status::UNAUTHORIZED)
         );
         assert!(!*receiver.paired.lock().unwrap());
+        let secret = token(&receiver);
         headers.insert(
             "authorization",
-            format!("Bearer {}", receiver.pin).parse().unwrap(),
+            format!("Bearer {}", secret).parse().unwrap(),
         );
         headers.insert("x-swipe-phone-free", "123".parse().unwrap());
         let (status, out) = runtime
@@ -546,7 +617,7 @@ mod tests {
         assert_eq!(out["x-swipe-receiver"], receiver.id.as_str());
         assert_eq!(receiver.phone.lock().unwrap().unwrap().1, 123);
         headers.insert("x-swipe-receiver", "other".parse().unwrap());
-        assert_eq!(receiver.check_pin(&headers), Err(Status::CONFLICT));
+        assert_eq!(receiver.authorize(&headers), Err(Status::CONFLICT));
         assert!(*receiver.paired.lock().unwrap());
     }
 
@@ -558,11 +629,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
+        let secret = token(&receiver);
         let send = |data: &'static str| {
             let mut headers = HeaderMap::new();
             headers.insert(
                 "authorization",
-                format!("Bearer {}", receiver.pin).parse().unwrap(),
+                format!("Bearer {}", secret).parse().unwrap(),
             );
             headers.insert("content-length", "3".parse().unwrap());
             headers.insert("x-modified-ms", "1700000000000".parse().unwrap());
@@ -614,9 +686,9 @@ mod tests {
             ))
         };
         assert_eq!(check("wrong"), Err(Status::UNAUTHORIZED));
-        assert_eq!(check(&receiver.pin), Ok(Status::NO_CONTENT));
+        assert_eq!(check(&secret), Ok(Status::NO_CONTENT));
         fs::write(dir.path().join("renamed.png"), "bad").unwrap();
-        assert_eq!(check(&receiver.pin), Ok(Status::NOT_FOUND));
+        assert_eq!(check(&secret), Ok(Status::NOT_FOUND));
         let (_, Json(fresh)) = send("one").unwrap();
         assert!(!fresh.duplicate);
         std::fs::remove_file(dir.path().join("photo.jpg")).unwrap();
@@ -625,9 +697,9 @@ mod tests {
         assert_eq!(organized.name, "2023-11/photo.jpg");
         *receiver.layout.lock().unwrap() = storage::Layout::Flat;
         assert!(send("one").unwrap().1.0.duplicate);
-        assert_eq!(check(&receiver.pin), Ok(Status::NO_CONTENT));
+        assert_eq!(check(&secret), Ok(Status::NO_CONTENT));
         fs::remove_file(dir.path().join(organized.name)).unwrap();
-        assert_eq!(check(&receiver.pin), Ok(Status::NOT_FOUND));
+        assert_eq!(check(&secret), Ok(Status::NOT_FOUND));
     }
 
     #[cfg(unix)]

@@ -8,10 +8,10 @@ Review photos and videos on Android and back up selected originals to your own P
 
 1. Install the desktop receiver for your PC. Choose a backup folder and leave Swipe Backup running.
 2. Connect both devices to the same trusted Wi-Fi. Scan the QR code with the Android camera to install or pair.
-3. Grant access to the photos and videos you want to review. Confirm that the address matches the PC.
+3. Grant access to the photos and videos you want to review. Compare the fingerprint with the PC, then enter the one-time PIN in the Android app.
 4. Try one right swipe with a spare photo. Open **Queue** and check the PC copy before considering automatic deletion.
 
-**Privacy** — Transfers use unencrypted HTTP. Keep the receiver on a trusted network. Never forward its port to the internet or share a pairing QR or PIN.
+**Privacy** — Pairing credentials, transfers and verification use HTTPS with a pinned PC certificate. The QR landing page, Android download and public certificate discovery still use HTTP. Use trusted Wi-Fi, never forward the ports to the internet and never enter your PIN in a browser. For a first install, prefer the signed APK from GitHub Releases.
 
 ## Install the desktop receiver
 
@@ -25,7 +25,7 @@ Open the [release downloads](https://github.com/Duhell/swipe-backup/releases/lat
 
 Each release includes `SHA256SUMS`. On Linux, use `sha256sum --ignore-missing -c SHA256SUMS` in the download directory. On Windows, compare the output of `Get-FileHash .\Swipe-Backup-*.exe` with the matching entry.
 
-**Updating** — Upgrade the desktop first. Quit older receivers from the tray before launching the new version. Closing the window leaves the receiver running. Existing folder settings are retained. Android 0.4.0 and later require SHA-256 support on the receiver. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
+**Updating** — Upgrade the desktop first and update Android before pairing. Both apps must be v0.8.0 or newer. The old HTTP backup API is disabled. On upgrade, Android discards the old PIN and disarms automatic removal for existing jobs. Pair once to resume with the same PC. Quit older receivers from the tray before launching the new version. Closing the window leaves the receiver running. Existing folder settings are retained. Earlier backups marked **Size only** are excluded from automatic deletion. Inspect those PC copies before manual removal.
 
 **Previously installed a development build?** Android requires the same signing key for in-place updates. The public APK uses a separate release key. Finish pending backups and verify your copies before switching. Uninstalling a debug build clears pairing, queue and review history. Keep using builds signed by the same development key if you need to retain those records.
 
@@ -33,9 +33,13 @@ Each release includes `SHA256SUMS`. On Linux, use `sha256sum --ignore-missing -c
 
 Start the updated desktop app and connect your Android phone to the same trusted Wi-Fi. Scan the QR code with your camera. Click the code on the PC to enlarge it.
 
-- **Already installed** — Tap **Open Swipe Backup**, check that the displayed PC address matches your desktop, then tap **Pair with PC**.
-- **First install or older version** — Tap **Download Android app**. The PC serves its bundled APK directly. Install it, then return to the page and tap **Open Swipe Backup**. If the browser cannot open the app, start it manually and enter the address and PIN.
-- **Privacy** — Treat the QR as a PIN. It carries the session PIN in the URL fragment. Settings can hide the QR and pairing details. The installer and landing page are accessible to local clients without a PIN. Pairing and uploads still require the PIN. Use only trusted Wi-Fi because HTTP is unencrypted.
+- **Already installed** — Tap **Open Swipe Backup**, check the PC address, then follow the fingerprint check below.
+- **First install or older version** — Tap **Download Android app**. The PC serves its bundled APK directly. Install it, then return to the page and tap **Open Swipe Backup**. If the browser cannot open the app, start it manually and enter the PC address.
+- **Verify the PC** — Tap **Check fingerprint**. Compare all four groups with **PC fingerprint** in the desktop window. If any differ, cancel. Otherwise check **The fingerprints match**, enter the PC’s one-time PIN and tap **Trust this PC**. Pairing rotates the PIN. The QR contains the address only.
+- **Reconnect** — A trusted phone reconnects after either app restarts. If the address changes, scan again or enter the new address and check the fingerprint. The app reuses its credential only after the same PC certificate and receiver ID are verified.
+- **Revoke a phone** — In desktop **Settings → Trusted phones**, match the phone ID shown in Android Settings, then choose **Revoke → Confirm**. Access requires a new pairing. Existing PC copies stay in place. Android **Forget PC** removes local pairing and disables automatic deletion. Revoke the entry on the PC separately.
+
+The desktop remembers multiple phones. Android keeps one current PC. Switching to a different PC replaces the local pairing. Android protects its device token with Android Keystore. The desktop stores token hashes in `phones.json` and its certificate and private key in `tls.json` under its application configuration directory. Keep that directory private. Changing the PC certificate requires a new fingerprint check. Transport encryption leaves saved media in its original file format.
 
 For a local build without a bundled APK, install the Android app separately. Pairing still works.
 
@@ -43,7 +47,7 @@ For a local build without a bundled APK, install the Android app separately. Pai
 
 1. Start the current desktop build. Quit older versions from the tray first so the pairing endpoint is available. Choose a backup folder.
 2. Install the Android APK. Allow access to the photos and videos you want to review. The app requests original media access to preserve embedded metadata, which can include location. Android 14 and newer can limit access to selected files.
-3. Pair by QR or tap **Pair PC** and enter the displayed IPv4 address including its port and six-digit PIN. To update the PIN after a receiver restart, use **Settings → Backup PC**.
+3. Pair by QR or tap **Pair PC** and enter the displayed IPv4 address including its port. Follow the [fingerprint check](#scan-to-install-or-pair).
 4. On **Review**, tap a photo to open it fullscreen. Pinch or double-tap to zoom and drag to pan. Tap once to hide or show the close control. Use Close or Android Back to return to the same photo. Tap a video to play it locally. Tap again for pause and seek controls. Close the player to return to the same card. Swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
 5. **Queue** shows progress, verified copies and failures. Transfers run one at a time in an Android data-sync foreground service, including while the app is minimized. Pending entries persist in SQLite and resume when the app reopens. Retry failures with the original PC paired. With the v0.6.0 or newer receiver, retries reuse matching files. **Already on PC** means the receiver verified an existing copy.
 
@@ -57,8 +61,8 @@ Dates use the file modification time and the phone’s time zone offset at that 
 
 - **Queue** shows phone and PC free space, current file speed, percentage and estimated time remaining. The desktop shows active transfers together and the last phone’s recent free space. Speed is an average since the transfer began. Verification time is separate. A dash means the measurement is unavailable.
 - Both apps warn below 1 GiB free. Android reports primary shared storage. The PC checks the destination before starting a file. Free space and retry manually after an insufficient-space error.
-- With v0.7.0 on both devices, interrupted jobs pause in SQLite. Android briefly checks for the receiver in the background and keeps checking while the app is open. Reopen the app after longer outages. Uploads restart from the beginning. After three interrupted retransmissions of a file, check Wi-Fi and use **Retry failed on paired PC**.
-- Use **Pair PC** again after a receiver restart or address change. The current PIN and the original receiver ID must match before paused work resumes. The ID helps distinguish computers sharing an address. Transfers remain unencrypted and require trusted Wi-Fi. Older jobs without an ID require manual retry after a failure.
+- Interrupted jobs pause in SQLite. Android briefly checks for the receiver in the background and keeps checking while the app is open. Reopen the app after longer outages. Uploads restart from the beginning. After three interrupted retransmissions of a file, check Wi-Fi and use **Retry failed on paired PC**.
+- Paused jobs resume only for the original receiver. If the PC reports that your phone is no longer trusted, verify the fingerprint and pair again. Older jobs without an ID require manual retry after a failure.
 - Choose **Keep on phone** on a paused item to dismiss it. Failed checksums, changed media and storage errors never qualify for automatic deletion.
 
 ### Choose albums and browse skips
@@ -110,7 +114,7 @@ The APK is debug-signed for testing. The Vite browser preview cannot access Andr
 
 ## Verify with a phone
 
-Use expendable copies. With automatic deletion off, swipe left on one file and right on several others. Check the queue and compare the files on the PC. Minimize during a transfer and return to Review. Test manual cleanup from Queue. Enable automatic deletion on a supported phone and repeat with new test copies. Stop the receiver to check that failed transfers preserve originals. Restart, pair with the new PIN and retry.
+Use expendable copies. With automatic deletion off, swipe left on one file and right on several others. Check the queue and compare the files on the PC. Minimize during a transfer and return to Review. Test manual cleanup from Queue. Enable automatic deletion on a supported phone and repeat with new test copies. Stop the receiver to check that failed transfers preserve originals. Restart and verify that the original phone reconnects without a new PIN.
 
 ## Run the desktop app
 
@@ -136,41 +140,31 @@ For a standalone executable, run `npm run tauri build -- --no-bundle` from deskt
 
 The first launch uses **Pictures/Swipe Backup** by default. **Change** selects and remembers a writable folder. In-progress transfers finish in their original folder. The last 20 successful uploads are shown for this session. Close the window to leave the receiver running. Use the tray menu to reopen or quit. Restarting generates a new six-digit PIN.
 
-Only use this on trusted Wi-Fi. HTTP carries the PIN and media without encryption. The receiver listens on IPv4 TCP port 47821 and accepts private, link-local and loopback IPv4 clients. Set the SWIPE_BACKUP_PORT environment variable before launch to override port 47821. The displayed address follows the default route, which a VPN can change. Keep this port off the public internet.
+The public HTTP listener uses IPv4 TCP 47821. HTTPS uses the next port, 47822. Set `SWIPE_BACKUP_PORT` to change the base port (1–65534). Allow both ports on the trusted LAN only. The displayed address follows the default route, which a VPN can change.
 
 ## Test from a second device
 
-Connect to the same network. Use the address from the window and a test photo named sample.jpg. This example uses GNU stat for the original modification time in seconds.
-
-```bash
-read -rp 'PC address including port: ' address
-read -rsp 'Pairing PIN: ' pin
-echo
-curl --fail-with-body -H "Authorization: Bearer $pin" \
-  -H "X-Modified-Ms: $(stat -c %Y sample.jpg)000" \
-  --data-binary @sample.jpg "http://$address/v1/files/sample.jpg"
-unset pin
-```
-
-Expect HTTP 201, a new entry in Recently received and a byte-for-byte copy in the chosen folder. Repeat to check that the receipt reports a duplicate and the folder still holds just one copy. If unreachable, check that local clients can communicate over Wi-Fi and that the PC firewall permits the connection from the device.
+Use expendable media and leave automatic deletion off. Pair through the Android app, send a test photo and compare the PC bytes against the original. Restart the PC app, then send a renamed copy to check both persistent pairing and duplicate detection. Revoke that phone and verify that a new backup cannot complete until you pair again.
 
 ## Upload contract
 
-Check the address and PIN with `GET /v1/pair` using the same Authorization header. HTTP 204 confirms authentication. The mobile client also requires the response header `X-Swipe-Checksum: sha256` before sending media. Repeat the check before each upload.
+Only `GET /android`, `GET /SwipeBackup.apk` and `GET /certificate` are public on the HTTP port. Discovery returns the DER certificate. Compare the first eight bytes of its SHA-256 digest as four groups of four hexadecimal digits with the PC display. Pin the full certificate before sending credentials. All `/v1` requests use HTTPS on the next port.
 
-v0.7.0 clients send optional `X-Swipe-Phone-Free` (bytes) on pairing. The receiver returns its persistent `X-Swipe-Receiver` ID and `X-Swipe-Free` (available bytes when known). Android compares the ID with the queued target and sends it on upload and duplicate verification. A mismatching ID returns HTTP 409. The ID is a routing safeguard, not a cryptographic identity.
+Enroll with `POST /v1/enroll` using `X-Swipe-PIN` and an optional `X-Swipe-Phone` model label. HTTP 204 returns `X-Swipe-Token` and `X-Swipe-Device`. Treat the token as a secret. Send it as a bearer credential on subsequent requests.
+
+Check `GET /v1/pair` before each upload. Require HTTP 204 and `X-Swipe-Checksum: sha256`. Clients may send `X-Swipe-Phone-Free` (bytes). The receiver returns its persistent `X-Swipe-Receiver` ID and `X-Swipe-Free` when available. Android compares the ID with the queued target and sends it on upload and duplicate verification. A mismatch returns HTTP 409.
 
 Send one request per file to `POST /v1/files/{name}`. Percent-encode the original UTF-8 filename as one path segment. Send raw bytes without multipart framing or compression.
 
 | Header | Required value |
 | --- | --- |
-| Authorization | Bearer followed by a space and the six PIN digits, including leading zeros |
+| Authorization | Bearer followed by a space and the device token |
 | Content-Length | Exact original byte count, greater than zero |
 | X-Modified-Ms | Original modification time as Unix milliseconds |
 
 Optional upload headers include `X-Swipe-Album` (percent-encoded UTF-8 folder label) and `X-Swipe-Offset` (minutes east of UTC at modification time).
 
-The server validates the filename and media extension, streams to a temporary file, sets the modification time, syncs and verifies the byte count, then saves without overwriting. Collisions become sample (1).jpg, sample (2).jpg and so on. Both endpoints calculate SHA-256 while streaming. The receiver returns its digest after publishing the complete file or verifying an identical existing copy. This checks the transferred bytes. It does not authenticate the peer, encrypt the network, or detect subsequent disk damage. For a three-byte test body containing `abc`, the receipt looks like
+The server validates the filename and media extension, streams to a temporary file, sets the modification time, syncs and verifies the byte count, then saves without overwriting. Collisions become sample (1).jpg, sample (2).jpg and so on. Both endpoints calculate SHA-256 while streaming. The receiver returns its digest after publishing the complete file or verifying an identical existing copy. This checks the transferred bytes. HTTPS protects the transfer. The receipt cannot detect subsequent disk damage. For a three-byte test body containing `abc`, the receipt looks like
 
 ```json
 {"saved":true,"duplicate":false,"name":"sample.jpg","bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","received":1700000000}
@@ -178,7 +172,7 @@ The server validates the filename and media extension, streams to a temporary fi
 
 The returned name is the saved path relative to the backup folder. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and both a matching integer byte count and a matching lowercase SHA-256 digest. Keep the original on every error, missing response or mismatch. For a receipt with `duplicate: true`, Android stores the verified digest and sends an authenticated `POST /v1/duplicates/{bytes}` with `X-Swipe-SHA256` before removal. Only HTTP 204 confirms the existing copy. A missing match returns HTTP 404.
 
-Common errors include 400 for invalid metadata, filename or body, 401 for a wrong PIN, 403 for a non-local client, 408 after 60 seconds without a chunk, 429 after ten failed PIN attempts in a rolling minute across all clients and 507 for storage errors.
+Common errors include 400 for invalid metadata, filename or body, 401 for a wrong PIN or invalid device token, 403 for a non-local client, 408 after 60 seconds without a chunk, 429 after ten failed PIN attempts in a rolling minute across all clients and 507 for storage errors.
 
 ## Development checks
 
@@ -202,23 +196,23 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## Release a new version
 
-Start from a clean checkout on `main` with the latest release tag available. Replace `0.7.1` with the next version.
+Start from a clean checkout on `main` with the latest release tag available. Replace `0.8.1` with the next version.
 
 ```sh
 git fetch --tags
-node scripts/release.mjs prepare 0.7.1
+node scripts/release.mjs prepare 0.8.1
 git diff
 ```
 
 The script updates both package manifests and lockfiles, Rust and Tauri versions, Android version name and code, and drafts a dated [changelog](CHANGELOG.md) entry from commits since the current tag. Edit the draft into user-facing changes, review it and run the checks above. Then publish the version.
 
 ```sh
-node scripts/release.mjs notes v0.7.1
+node scripts/release.mjs notes v0.8.1
 git add CHANGELOG.md desktop mobile
-git commit -m "Release 0.7.1"
-git tag v0.7.1
+git commit -m "Release 0.8.1"
+git tag v0.8.1
 git push origin main
-git push origin v0.7.1
+git push origin v0.8.1
 ```
 
 The [release workflow](.github/workflows/release.yml) rejects mismatched tags, version files and missing changelog entries. It signs one APK, embeds it in both installers on native runners and publishes the three files and checksums with the matching changelog notes. The [checks workflow](.github/workflows/checks.yml) runs on pull requests and pushes to main without signing credentials.

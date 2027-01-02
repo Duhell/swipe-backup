@@ -13,6 +13,22 @@ const copied = ref('')
 const filter = ref('All')
 const settings = ref()
 const zoom = ref()
+const revoking = ref('')
+const trustError = ref('')
+async function revoke(id) {
+  trustError.value = ''
+  if (revoking.value !== id) {
+    revoking.value = id
+    return
+  }
+  try {
+    await invoke('revoke', { id })
+    await refresh()
+    revoking.value = ''
+  } catch {
+    trustError.value = 'Could not revoke access. Check PC settings storage and try again.'
+  }
+}
 const privacy = ref(localStorage.getItem('privacy') === 'true')
 const clock24 = ref(localStorage.getItem('clock24') === 'true')
 watch(privacy, value => localStorage.setItem('privacy', value))
@@ -23,10 +39,10 @@ const clock = computed(() => new Intl.DateTimeFormat(undefined, {
 const error = computed(() => fetchError.value || state.value?.error ||
   (state.value && !state.value.address ? 'Connect this computer to your local network.' : ''))
 const link = computed(() => !state.value || error.value ? '' :
-  'http://' + state.value.address + '/android#' + state.value.pin)
+  'http://' + state.value.address + '/android')
 const fields = computed(() => [
   { label: 'PC address', value: state.value.address },
-  { label: 'Pairing PIN', value: state.value.pin }
+  { label: 'One-time PIN', value: state.value.pin }
 ])
 const files = computed(() => (state.value?.recent || []).filter(file => {
   const video = /\.(mp4|mov|m4v|mkv|avi|webm|3gp|3gpp|mts)$/i.test(file.name)
@@ -107,8 +123,12 @@ function eta({ remaining, speed }) {
     <div v-if="state" class="layout">
       <section class="pair">
         <h2>Pair your phone</h2>
-        <p>Connect both devices to the same Wi-Fi, then enter these details or scan to connect.</p>
+        <p>Scan on the same Wi-Fi. Compare the fingerprint before entering the PIN.</p>
         <Transfer />
+        <div class="identity">
+          <small>PC fingerprint</small>
+          <strong>{{ privacy ? '•••• •••• •••• ••••' : state.fingerprint }}</strong>
+        </div>
         <dl>
           <template v-for="field in fields" :key="field.label">
             <dt>{{ field.label }}</dt>
@@ -127,7 +147,7 @@ function eta({ remaining, speed }) {
           <QrcodeSvg :value="link" :size="111" :margin="4" level="M" foreground="#143d35" />
           <span>Scan to pair<small>{{ state.installer ? 'Open or download the Android app' : 'Open the Android app' }}</small></span>
         </button>
-        <small class="connection" v-if="!error">{{ state.paired ? 'Phone paired' : 'Waiting for connection…' }}</small>
+        <small class="connection" v-if="!error">{{ state.paired ? 'Secure pairing verified' : 'Waiting for connection…' }}</small>
       </section>
       <div class="activity">
         <section class="folder">
@@ -195,10 +215,19 @@ function eta({ remaining, speed }) {
       <p>On the same trusted Wi-Fi, open the link to pair{{ state?.installer ? ' or download Swipe Backup from this PC' : '' }}.</p>
       <button @click="zoom.close()">Done</button>
     </dialog>
-    <dialog ref="settings" aria-label="Settings">
+    <dialog ref="settings" aria-label="Settings" @close="revoking = trustError = ''">
       <h2>Settings</h2>
       <label><input type="checkbox" v-model="privacy"> Hide pairing details</label>
       <label><input type="checkbox" v-model="clock24"> Use 24-hour time</label>
+      <h3>Trusted phones</h3>
+      <p v-if="!state?.devices.length">Paired phones will appear here.</p>
+      <p v-else>Match the ID in Android Settings. Revoking access keeps saved files and requires a new pairing.</p>
+      <div class="trusted" v-for="[id,name] in state?.devices" :key="id">
+        <div><strong>{{ name }}</strong><small>{{ id }}</small></div>
+        <button v-if="revoking === id" @click="revoking = ''">Cancel</button>
+        <button class="revoke" @click="revoke(id)">{{ revoking === id ? 'Confirm' : 'Revoke' }}</button>
+      </div>
+      <p v-if="trustError" role="alert">{{ trustError }}</p>
       <button @click="settings.close()">Done</button>
     </dialog>
   </main>

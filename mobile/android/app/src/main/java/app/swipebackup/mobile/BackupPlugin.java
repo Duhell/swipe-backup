@@ -32,6 +32,7 @@ import static android.Manifest.permission.*;
 @CapacitorPlugin(name = "Backup")
 public class BackupPlugin extends Plugin {
     private Library library;
+    private Receiver pending;
     private SharedPreferences connection;
     private ActivityResultLauncher<String[]> permissions;
     private ActivityResultLauncher<IntentSenderRequest> deletion;
@@ -50,6 +51,12 @@ public class BackupPlugin extends Plugin {
         Context context = getContext();
         queue = TransferQueue.get(context);
         connection = context.getSharedPreferences("pc", Context.MODE_PRIVATE);
+        // Preserve reviewed files and queued jobs, but never reuse a legacy plaintext PIN.
+        if (connection.contains("pin")) {
+            queue.disableAutomatic();
+            connection.edit().remove("pin").putString("hint", connection.getString("address",""))
+                    .remove("address").remove("receiver").apply();
+        }
         library = new Library(context.getContentResolver(),
                 context.getSharedPreferences("reviewed", Context.MODE_PRIVATE));
         permissions = bridge.registerForActivityResult(
@@ -83,11 +90,10 @@ public class BackupPlugin extends Plugin {
         if (!Intent.ACTION_VIEW.equals(intent.getAction()) || uri == null ||
                 !"swipebackup".equals(uri.getScheme()) || !"pair".equals(uri.getHost())) return;
         String address = uri.getQueryParameter("address");
-        String pin = uri.getQueryParameter("pin");
-        if (address == null || pin == null || address.length() > 21 || pin.length() != 6) return;
+        if (address == null || address.length() > 21) return;
         try {
-            new Receiver(address, pin);
-            notifyListeners("pairLink", new JSObject().put("address", address).put("pin", pin), true);
+            Receiver.host(address);
+            notifyListeners("pairLink", new JSObject().put("address", address), true);
         } catch (IOException ignored) {
             // Ignore malformed or non-local deep links.
         }
@@ -140,6 +146,8 @@ public class BackupPlugin extends Plugin {
                 (Build.VERSION.SDK_INT >= 34 && allowed(READ_MEDIA_VISUAL_USER_SELECTED));
         return new JSObject().put("access", any).put("limited", any && !full)
                 .put("supportsAuto", Build.VERSION.SDK_INT >= 31).put("auto", automatic())
+                .put("hint", connection.getString("hint", ""))
+                .put("device", connection.getString("device", ""))
                 .put("address", connection.getString("address", ""));
     }
 
@@ -149,7 +157,7 @@ public class BackupPlugin extends Plugin {
             connection.edit().putBoolean("auto", false).apply();
             queue.disableAutomatic();
         }
-        if (queue.next() != null && TransferService.activeId == 0) startTransfers();
+        if (connection.contains("credential") && queue.next() != null && TransferService.activeId == 0) startTransfers();
         call.resolve(status());
     }
 
@@ -282,7 +290,7 @@ public class BackupPlugin extends Plugin {
             String address = (String) prefs.get("address");
             if (address != null) {
                 try {
-                    Receiver receiver = new Receiver(address, (String) prefs.get("pin"));
+                    Receiver receiver = Receiver.trusted(prefs);
                     String known = (String) prefs.get("receiver");
                     String id = receiver.pair(known == null ? "" : known);
                     if (prefs.equals(connection.getAll())) {
@@ -327,26 +335,61 @@ public class BackupPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void inspectPc(PluginCall call) {
+        pending = null;
+        try {
+            pending = Receiver.discover(call.getString("address", ""));
+            if (pending.reconnect(connection)) {
+                String address = pending.address;
+                connection.edit().putString("address", address).apply();
+                pending = null;
+                queue.resume(address, connection.getString("receiver", ""));
+                if (queue.next() != null) startTransfers();
+                call.resolve(new JSObject().put("reconnected", true));
+            } else {
+                call.resolve(new JSObject().put("fingerprint", pending.fingerprint()));
+            }
+        } catch (Receiver.Rejected e) {
+            call.reject(e.getMessage());
+        } catch (IOException e) {
+            call.reject("Check the PC address and open Swipe Backup v0.8 or newer.");
+        }
+    }
+
+    @PluginMethod
     public void pair(PluginCall call) {
         String address = call.getString("address", "");
-        String pin = call.getString("pin", "");
-        Receiver receiver;
-        try {
-            receiver = new Receiver(address, pin);
-        } catch (IOException e) {
-            call.reject(e.getMessage());
+        Receiver receiver = pending;
+        if (receiver == null || !address.equals(receiver.address)
+                || !receiver.fingerprint().equals(call.getString("fingerprint"))) {
+            call.reject("Check the PC fingerprint again.");
             return;
         }
         try {
+            receiver.enroll(call.getString("pin", ""));
             String id = receiver.pair("");
-            connection.edit().putString("address", address).putString("pin", pin).putString("receiver", id).apply();
-            if (queue.resume(address, id)) startTransfers();
+            receiver.remember(connection, id);
+            pending = null;
+            queue.resume(address, id);
+            if (queue.next() != null) startTransfers();
             call.resolve(status());
         } catch (Receiver.Rejected e) {
             call.reject(e.getMessage());
         } catch (IOException e) {
-            call.reject("PC unreachable. Open Swipe Backup and check that both devices use the same Wi-Fi.");
+            call.reject("Could not establish a secure connection. Check both PC ports and the fingerprint.");
         }
+    }
+
+    @PluginMethod
+    public void forget(PluginCall call) {
+        if (TransferService.activeId != 0) {
+            call.reject("Wait for the current transfer to finish.");
+            return;
+        }
+        queue.disableAutomatic();
+        connection.edit().clear().apply();
+        pending = null;
+        call.resolve(status());
     }
 
     // The WebView never specifies a URI for deletion. Only native verified receipts
@@ -380,7 +423,7 @@ public class BackupPlugin extends Plugin {
                             : !job.receiver.equals(connection.getString("receiver", ""))) {
                         throw new IOException("Different PC");
                     }
-                    Receiver receiver = new Receiver(address, connection.getString("pin", ""));
+                    Receiver receiver = Receiver.trusted(connection.getAll());
                     receiver.pair(job.receiver);
                     if (!receiver.stillSaved(item.bytes, job.duplicateHash)) {
                         throw new IOException("Duplicate no longer verified");

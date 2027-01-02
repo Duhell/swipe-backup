@@ -1,6 +1,16 @@
 package app.swipebackup.mobile;
 
 import android.net.Uri;
+import android.util.Base64;
+import java.util.Map;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
 import android.os.SystemClock;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -23,7 +33,11 @@ import org.json.JSONObject;
 /** The only network destinations accepted are literal LAN IPv4 addresses. */
 final class Receiver {
     private final String base;
-    private final String pin;
+    private final byte[] certificate;
+    private final SSLSocketFactory sockets;
+    private String token;
+    String device;
+    final String address;
     private String identity = "";
     long free = -1;
 
@@ -31,19 +45,129 @@ final class Receiver {
         return android.os.Environment.getExternalStorageDirectory().getUsableSpace();
     }
 
-    Receiver(String address, String pin) throws IOException {
+    static String host(String address) throws IOException {
         if (!address.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{1,5}")) {
             throw new IOException("Enter the PC address with its port, e.g. 192.168.1.10:47821.");
         }
         String[] parts = address.split(":");
         InetAddress ip = InetAddress.getByAddress(parseIp(parts[0]));
         int port = Integer.parseInt(parts[1]);
-        if ((!ip.isSiteLocalAddress() && !ip.isLinkLocalAddress()) || port < 1 || port > 65535) {
+        if ((!ip.isSiteLocalAddress() && !ip.isLinkLocalAddress()) || port < 1 || port > 65534) {
             throw new IOException("Use the local Wi-Fi address shown on your PC.");
         }
-        if (!pin.matches("[0-9]{6}")) throw new IOException("Enter the six-digit PIN.");
-        this.base = "http://" + ip.getHostAddress() + ":" + port + "/v1/";
-        this.pin = pin;
+        return ip.getHostAddress() + ":" + port;
+    }
+
+    // No credential is sent at discovery. The user must compare the fingerprint
+    // on the PC before the phone uses this exact certificate for enrollment.
+    static Receiver discover(String address) throws IOException {
+        HttpURLConnection http = (HttpURLConnection) new URL("http://" + host(address) + "/certificate")
+                .openConnection(Proxy.NO_PROXY);
+        http.setInstanceFollowRedirects(false);
+        http.setUseCaches(false);
+        http.setConnectTimeout(6000);
+        http.setReadTimeout(6000);
+        try {
+            requireStatus(http, 200);
+            try (InputStream input = http.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[2048];
+                int n;
+                while ((n = input.read(buffer)) != -1) {
+                    if (out.size() + n > 8192) throw new Rejected("Unexpected PC certificate.");
+                    out.write(buffer, 0, n);
+                }
+                return new Receiver(address, out.toByteArray());
+            }
+        } finally {
+            http.disconnect();
+        }
+    }
+
+    private Receiver(String address, byte[] certificate) throws IOException {
+        this.address = address;
+        this.certificate = certificate;
+        String[] parts = host(address).split(":");
+        base = "https://" + parts[0] + ":" + (Integer.parseInt(parts[1]) + 1) + "/v1/";
+        try {
+            X509Certificate leaf = (X509Certificate) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new java.io.ByteArrayInputStream(certificate));
+            leaf.checkValidity();
+            if (!MessageDigest.isEqual(leaf.getEncoded(), certificate)) throw new GeneralSecurityException();
+            KeyStore pins = KeyStore.getInstance(KeyStore.getDefaultType());
+            pins.load(null);
+            pins.setCertificateEntry("pc", leaf);
+            TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tm.init(pins);
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, tm.getTrustManagers(), null);
+            sockets = context.getSocketFactory();
+        } catch (GeneralSecurityException e) {
+            throw new Rejected("Invalid PC certificate. Check the PC and pair again.", 409);
+        }
+    }
+
+    String fingerprint() {
+        byte[] digest = sha256().digest(certificate);
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            if (i > 0 && i % 2 == 0) text.append(' ');
+            text.append(String.format(java.util.Locale.ROOT, "%02X", digest[i] & 255));
+        }
+        return text.toString();
+    }
+
+    static Receiver trusted(Map<String, ?> pc) throws IOException {
+        if (!(pc.get("certificate") instanceof String encoded) || !(pc.get("credential") instanceof String sealed)
+                || !(pc.get("address") instanceof String address)) {
+            throw new Rejected("Pair with the updated PC first.", 401);
+        }
+        byte[] cert = Base64.decode(encoded, Base64.NO_WRAP);
+        Receiver receiver = new Receiver(address, cert);
+        receiver.token = Credentials.open(sealed, cert);
+        return receiver;
+    }
+
+    // An address change alone does not require issuing a new device credential.
+    // Compare the full certificate and confirm trust over TLS before changing the address.
+    boolean reconnect(android.content.SharedPreferences prefs) throws IOException {
+        if (!Base64.encodeToString(certificate, Base64.NO_WRAP).equals(prefs.getString("certificate", ""))) return false;
+        try {
+            token = Credentials.open(prefs.getString("credential", ""), certificate);
+            pair(prefs.getString("receiver", ""));
+            return true;
+        } catch (Rejected e) {
+            token = null;
+            if (e.status == 401) return false;
+            throw e;
+        }
+    }
+
+    void enroll(String pin) throws IOException {
+        if (!pin.matches("[0-9]{6}")) throw new Rejected("Enter the six-digit PIN.");
+        HttpURLConnection http = connect("enroll");
+        try {
+            http.setRequestMethod("POST");
+            http.setRequestProperty("X-Swipe-PIN", pin);
+            String label = android.os.Build.MODEL.replaceAll("[^a-zA-Z0-9 _-]", "");
+            http.setRequestProperty("X-Swipe-Phone", label);
+            requireStatus(http, 204);
+            token = http.getHeaderField("X-Swipe-Token");
+            device = http.getHeaderField("X-Swipe-Device");
+            if (token == null || !token.matches("[0-9a-f]{64}") || device == null || !device.matches("[0-9a-f]{12}"))
+                throw new Rejected("Invalid enrollment response.");
+        } finally {
+            http.disconnect();
+        }
+    }
+
+    void remember(android.content.SharedPreferences prefs, String id) throws IOException {
+        String sealed = Credentials.seal(token, certificate);
+        if (!prefs.edit().remove("pin").putString("address", address).putString("receiver", id)
+                .putString("device", device).putString("credential", sealed)
+                .putString("certificate", Base64.encodeToString(certificate, Base64.NO_WRAP)).commit()) {
+            throw new Rejected("Could not save pairing on this phone.");
+        }
     }
 
     private static byte[] parseIp(String host) throws IOException {
@@ -58,10 +182,19 @@ final class Receiver {
     }
 
     private HttpURLConnection connect(String path) throws IOException {
-        HttpURLConnection http = (HttpURLConnection) new URL(base + path).openConnection(Proxy.NO_PROXY);
+        HttpsURLConnection http = (HttpsURLConnection) new URL(base + path).openConnection(Proxy.NO_PROXY);
+        http.setSSLSocketFactory(sockets);
+        // The IP may change. Authenticate the precise enrolled leaf, never an arbitrary hostname.
+        http.setHostnameVerifier((host, session) -> {
+            try {
+                return MessageDigest.isEqual(certificate, session.getPeerCertificates()[0].getEncoded());
+            } catch (GeneralSecurityException | javax.net.ssl.SSLPeerUnverifiedException e) {
+                return false;
+            }
+        });
         http.setInstanceFollowRedirects(false);
         http.setUseCaches(false);
-        http.setRequestProperty("Authorization", "Bearer " + pin);
+        if (token != null) http.setRequestProperty("Authorization", "Bearer " + token);
         if (!identity.isEmpty()) http.setRequestProperty("X-Swipe-Receiver", identity);
         http.setConnectTimeout(6000);
         http.setReadTimeout(30000);
@@ -98,7 +231,7 @@ final class Receiver {
             http.setRequestProperty("X-Swipe-Phone-Free", Long.toString(phoneFree()));
             requireStatus(http, 204);
             String id = http.getHeaderField("X-Swipe-Receiver");
-            if (id == null) id = "";
+            if (id == null || id.isEmpty()) throw new Rejected("Update the PC receiver first.");
             if ((!id.isEmpty() && !id.matches("[0-9a-f]{32}")) || (!expected.isEmpty() && !expected.equals(id))) {
                 throw new Rejected("Different receiver. Pair with the original PC to resume.", 409);
             }
@@ -108,6 +241,8 @@ final class Receiver {
                 throw new Rejected("Update Swipe Backup on the PC to verify file contents, then pair again.");
             }
             return identity;
+        } catch (javax.net.ssl.SSLException e) {
+            throw new Rejected("Cannot verify this PC. Check the fingerprint before pairing again.", 409);
         } finally {
             http.disconnect();
         }

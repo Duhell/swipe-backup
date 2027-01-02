@@ -3,13 +3,14 @@
 mod meter;
 mod receiver;
 mod storage;
+mod trust;
 
 use receiver::{Receipt, Receiver};
 use serde::Serialize;
 use std::{
     collections::VecDeque,
     fs,
-    io::Write,
+    io::{self, Write},
     net::UdpSocket,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -32,6 +33,7 @@ fn port() -> u16 {
 struct Desktop {
     receiver: Arc<Receiver>,
     config: PathBuf,
+    fingerprint: String,
     server_error: Arc<Mutex<Option<String>>>,
 }
 
@@ -40,6 +42,8 @@ struct Snapshot {
     address: Option<String>,
     error: Option<String>,
     pin: String,
+    fingerprint: String,
+    devices: Vec<(String, String)>,
     paired: bool,
     installer: bool,
     folder: PathBuf,
@@ -66,10 +70,17 @@ fn snapshot(state: State<Desktop>) -> Snapshot {
     if error.is_none() && !folder.is_dir() {
         error = Some("Backup folder unavailable. Choose another folder.".into());
     }
+    let trust = receiver.trust.lock().unwrap();
     Snapshot {
         address: address(),
         error,
-        pin: receiver.pin.clone(),
+        pin: trust.pin.clone(),
+        fingerprint: state.fingerprint.clone(),
+        devices: trust
+            .devices
+            .iter()
+            .map(|d| (d.id.clone(), d.name.clone()))
+            .collect(),
         installer: receiver::has_installer(),
         paired: *receiver.paired.lock().unwrap(),
         layout: *receiver.layout.lock().unwrap(),
@@ -84,6 +95,17 @@ fn snapshot(state: State<Desktop>) -> Snapshot {
         folder,
         recent: receiver.recent.lock().unwrap().clone(),
     }
+}
+
+#[tauri::command]
+fn revoke(state: State<Desktop>, id: String) -> Result<(), String> {
+    let mut trust = state.receiver.trust.lock().unwrap();
+    trust.revoke(&id).map_err(|e| e.to_string())?;
+    if trust.devices.is_empty() {
+        *state.receiver.paired.lock().unwrap() = false;
+        *state.receiver.phone.lock().unwrap() = None;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -141,15 +163,31 @@ async fn choose_folder(state: State<'_, Desktop>) -> Result<(), String> {
     Ok(())
 }
 
-fn serve(receiver: Arc<Receiver>) -> Arc<Mutex<Option<String>>> {
+fn serve(receiver: Arc<Receiver>, identity: trust::Identity) -> Arc<Mutex<Option<String>>> {
     let error = Arc::new(Mutex::new(None));
     let status = error.clone();
     tauri::async_runtime::spawn(async move {
         let result = async {
+            let tls_port = port()
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("Invalid port"))?;
             let listener = tokio::net::TcpListener::bind(("0.0.0.0", port())).await?;
-            let service = receiver::routes(receiver)
+            let tls = std::net::TcpListener::bind(("0.0.0.0", tls_port))?;
+            tls.set_nonblocking(true)?;
+            let config = axum_server::tls_rustls::RustlsConfig::from_der(
+                vec![identity.certificate.clone()],
+                identity.key,
+            )
+            .await?;
+            let public = receiver::public_routes(identity.certificate)
                 .into_make_service_with_connect_info::<std::net::SocketAddr>();
-            axum::serve(listener, service).await
+            let secure = receiver::secure_routes(receiver)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
+            tokio::try_join!(
+                async { axum::serve(listener, public).await },
+                axum_server::from_tcp_rustls(tls, config)?.serve(secure)
+            )?;
+            Ok::<(), io::Error>(())
         }
         .await;
         if let Err(e) = result {
@@ -190,10 +228,13 @@ fn main() {
             }
             *receiver.layout.lock().unwrap() =
                 storage::Layout::load(&fs::read_to_string(dir.join("layout")).unwrap_or_default());
+            let tls = trust::Identity::load(&dir)?;
+            *receiver.trust.lock().unwrap() = trust::Trust::load(&dir)?;
             let receiver = Arc::new(receiver);
             app.manage(Desktop {
                 config,
-                server_error: serve(receiver.clone()),
+                fingerprint: trust::fingerprint(&tls.certificate),
+                server_error: serve(receiver.clone(), tls),
                 receiver,
             });
 
@@ -227,6 +268,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             set_layout,
+            revoke,
             choose_folder,
             open_folder
         ])

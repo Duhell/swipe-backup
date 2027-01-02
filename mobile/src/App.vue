@@ -23,6 +23,8 @@ const intent = ref(null)
 const hint = computed(() => ({ keep: 'Keep', move: 'Back up', rewind: 'Rewind' })[intent.value])
 const address = ref('')
 const pin = ref('')
+const fingerprint = ref('')
+const matches = ref(false)
 const notice = ref('')
 const error = ref('')
 const denied = ref(false)
@@ -34,7 +36,7 @@ const storage = ref({})
 const connection = computed(() => {
   if (!status.value.address) return 'Pair PC'
   if (storage.value.issue) return 'Pair again'
-  return storage.value.online == null ? 'Paired' : storage.value.online ? 'Connected' : 'Offline'
+  return storage.value.online == null ? 'Paired' : storage.value.online ? 'Secure' : 'Offline'
 })
 let nextProbe = 0, probing = false
 async function probe() {
@@ -158,8 +160,9 @@ function showPair(details) {
     pendingLink = details || {}
     return
   }
-  address.value = details?.address || status.value.address || ''
-  pin.value = details?.pin || ''
+  address.value = details?.address || status.value.address || status.value.hint || ''
+  pin.value = fingerprint.value = ''
+  matches.value = false
   navigate('pair')
 }
 
@@ -168,7 +171,17 @@ async function pair() {
   busy.value = true
   error.value = ''
   try {
-    status.value = await phone.pair({ address: address.value.trim(), pin: pin.value })
+    if (!fingerprint.value) {
+      const pc = await phone.inspectPc({ address: address.value.trim() })
+      if (!pc.reconnected) {
+        fingerprint.value = pc.fingerprint
+        return
+      }
+      status.value = await phone.state()
+    } else {
+      if (!matches.value) return
+      status.value = await phone.pair({ address: address.value.trim(), pin: pin.value, fingerprint: fingerprint.value })
+    }
     pin.value = ''
     storage.value = {}
     nextProbe = 0
@@ -302,7 +315,12 @@ async function confirm() {
   dialog.value = ''
   error.value = ''
   try {
-    if (action === 'delete') await cleanup(false)
+    if (action === 'forget') {
+      status.value = await phone.forget()
+      storage.value = {}
+      nextProbe = 0
+      message('PC forgotten on this phone')
+    } else if (action === 'delete') await cleanup(false)
     else if (action === 'keep') await phone.keep({ ids: selection.value })
     else {
       status.value = await phone.setAutomatic({ enabled: action === 'enable' })
@@ -435,13 +453,22 @@ onUnmounted(() => {
 
     <form v-else-if="screen === 'pair'" @submit.prevent="pair">
       <div class="mark"><Icon name="pc"/></div>
-      <h2>Pair your PC</h2>
-      <p>Check the details in Swipe Backup on your PC. Use trusted Wi-Fi only. Transfers are unencrypted.</p>
-      <q-input v-model="address" outlined label="PC address" placeholder="192.168.1.10:47821"
-               autocomplete="off" autocapitalize="none" :disable="busy" />
-      <q-input v-model="pin" outlined type="password" inputmode="numeric" maxlength="6"
-               autocomplete="off" label="Six-digit PIN" :disable="busy" />
-      <q-btn unelevated no-caps color="primary" type="submit" label="Pair with PC" :loading="busy" />
+      <h2>{{ fingerprint ? 'Verify your PC' : 'Pair your PC' }}</h2>
+      <template v-if="!fingerprint">
+        <p>Open Swipe Backup on your PC. Use the address shown on the same Wi-Fi network.</p>
+        <q-input v-model="address" outlined label="PC address" placeholder="192.168.1.10:47821"
+                 autocomplete="off" autocapitalize="none" :disable="busy" />
+        <q-btn unelevated no-caps color="primary" type="submit" label="Check fingerprint" :loading="busy" />
+      </template>
+      <template v-else>
+        <p>Compare these four groups with the fingerprint on your PC. Cancel if any differ.</p>
+        <strong class="fingerprint">{{ fingerprint }}</strong>
+        <label class="verify"><input type="checkbox" v-model="matches" :disabled="busy">The fingerprints match</label>
+        <q-input v-model="pin" outlined type="password" inputmode="numeric" maxlength="6"
+                 autocomplete="off" label="One-time PIN" :disable="busy || !matches" />
+        <q-btn unelevated no-caps color="primary" type="submit" label="Trust this PC" :loading="busy"
+               :disable="!matches || !/^[0-9]{6}$/.test(pin)" />
+      </template>
       <q-btn flat no-caps label="Cancel" :disable="busy" @click="pin = ''; navigate(status.access ? 'deck' : 'permission')" />
     </form>
 
@@ -534,6 +561,9 @@ onUnmounted(() => {
       <h2>Settings</h2>
       <div class="panel">
         <button class="rowlink" @click="showPair()"><Icon name="pc"/><span>Backup PC<small>{{ status.address || 'Pair this phone' }}</small></span><Icon name="next"/></button>
+        <button v-if="status.device" class="rowlink" @click="dialog = 'forget'">
+          <Icon name="pc"/><span>Forget PC<small>Phone ID · {{ status.device }}</small></span>
+        </button>
         <button class="rowlink" @click="refresh(true)"><Icon name="deck"/><span>Photo access<small>{{ status.limited ? 'Selected photos and videos' : 'All photos and videos' }}</small></span><Icon name="next"/></button>
         <button class="rowlink" @click="refresh().then(ok => ok && message('Library refreshed'))"><Icon name="refresh"/>Refresh library</button>
       </div>
@@ -558,7 +588,7 @@ onUnmounted(() => {
         </div>
       </div>
       <p v-if="storage.issue" role="alert">{{ storage.issue }}</p>
-      <p v-if="queue.waiting" class="paused">{{ queue.waiting }} paused · Backups resume when the original PC reconnects. Pair again if the PIN changed.</p>
+      <p v-if="queue.waiting" class="paused">{{ queue.waiting }} paused · Backups resume when the original PC reconnects. Pair again if access was revoked.</p>
       <div v-if="queue.active" class="live">
         <strong>{{ transferStats(queue) }}</strong>
         <span>{{ queue.progress }}%</span>
@@ -598,10 +628,14 @@ onUnmounted(() => {
 
     <q-dialog :model-value="!!dialog" @hide="dialog = ''">
       <div class="confirm">
-        <template v-if="dialog === 'enable'">
+        <template v-if="dialog === 'forget'">
+          <h3>Forget this PC?</h3>
+          <p>This removes the pairing on this phone and disables automatic deletion. For full revocation, also remove phone {{ status.device }} in desktop Settings.</p>
+        </template>
+        <template v-else-if="dialog === 'enable'">
           <h3>Delete after verification?</h3>
           <p>For new swipes and gallery backups, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
-          <p>Only use this on trusted Wi-Fi. Backups are unencrypted.</p>
+          <p>Transfers are encrypted. Make sure you trust the paired PC.</p>
         </template>
         <template v-else-if="dialog === 'batch'">
           <h3>Back up {{ selection.length }} and remove originals?</h3>
@@ -615,7 +649,7 @@ onUnmounted(() => {
         <template v-else><h3>Keep copies on this phone?</h3><p>Clear {{ selection.length }} saved backups from the list without deleting any files.</p></template>
         <div class="tools">
           <q-btn flat no-caps label="Cancel" @click="dialog = ''"/>
-          <q-btn unelevated no-caps :color="dialog === 'delete' ? 'negative' : 'primary'" :label="dialog === 'batch' ? 'Back up' : dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>
+          <q-btn unelevated no-caps :color="dialog === 'delete' ? 'negative' : 'primary'" :label="dialog === 'forget' ? 'Forget' : dialog === 'batch' ? 'Back up' : dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>
         </div>
       </div>
     </q-dialog>

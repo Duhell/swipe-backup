@@ -82,3 +82,12 @@ dialog button:hover { background: #206451 }
 .capacity .low { color:#9a342a; font-weight:650 }
 .meter { display:grid; color:#006653; font-size:14px; margin-top:12px; gap:5px }
 .meter progress { width:100%; height:8px; accent-color:#006653 }
+.pair .transfer { max-width:220px; margin:12px auto }
+.identity { background:#edf6f2; border-radius:10px; padding:9px 12px }
+.identity strong { display:block; font:600 17px/1.5 monospace; color:#104638 }
+dialog h3 { margin:22px 0 4px }
+.trusted { display:flex; align-items:center; gap:6px; padding:12px 0; border-bottom:1px solid #e0e8e3 }
+.trusted small { display:block; font:13px monospace }
+.trusted div { margin-right:auto }
+.trusted button { padding:4px 9px; margin:0 }
+.trusted .revoke { background:white; color:#9a342a }

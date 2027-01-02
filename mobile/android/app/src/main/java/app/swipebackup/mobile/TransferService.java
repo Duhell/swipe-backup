@@ -75,7 +75,7 @@ public final class TransferService extends Service {
                 Map<String, ?> pc = getSharedPreferences("pc", MODE_PRIVATE).getAll();
                 if (!job.receiver.equals(pc.get("receiver"))) return;
                 String address = (String) pc.get("address");
-                new Receiver(address, (String) pc.get("pin")).pair(job.receiver);
+                Receiver.trusted(pc).pair(job.receiver);
                 queue.resume(address, job.receiver);
                 return;
             } catch (InterruptedException | Receiver.Rejected e) {
@@ -95,7 +95,7 @@ public final class TransferService extends Service {
             if (job.receiver.isEmpty() ? !job.pc.equals(address) : !job.receiver.equals(pc.get("receiver"))) {
                 return "Reconnect to the original PC to retry.";
             }
-            Receiver receiver = new Receiver(address, (String) pc.get("pin"));
+            Receiver receiver = Receiver.trusted(pc);
             receiver.pair(job.receiver);
             paired = true;
             Library.Item item = job.verify(getContentResolver());
