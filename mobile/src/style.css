@@ -182,3 +182,10 @@ main > p[role=alert],.job p { color:var(--danger); background:#ffede4 }
   .gallery { grid-area:1/1/4/2 }
   .library-bar button { min-height:36px }
 }
+.capacity,.live { display:grid; grid-template-columns:1fr 1fr; padding:13px; font-variant-numeric:tabular-nums }
+.capacity div + div { border-left:1px solid var(--line); padding-left:14px }
+.capacity strong { display:block; font-size:19px }
+.capacity .warning small { color:inherit }
+.live { grid-template-columns:1fr auto; gap:8px; background:var(--mint); border-radius:14px }
+.live .q-linear-progress { grid-column:1/-1 }
+.paused { padding:12px; border-radius:12px; background:#eeeafa; color:var(--iris) }

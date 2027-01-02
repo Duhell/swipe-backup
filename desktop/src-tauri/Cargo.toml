@@ -10,13 +10,16 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 axum = "0.8"
+fs2 = "0.4"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
+percent-encoding = "2"
 rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
 tempfile = "3"
+time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "net", "time", "rt"] }
 
 [profile.dev]

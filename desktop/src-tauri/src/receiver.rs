@@ -1,3 +1,4 @@
+use crate::{meter::Meter, storage};
 use axum::{
     Json, Router,
     body::Body,
@@ -31,6 +32,10 @@ pub struct Receipt {
 }
 
 pub struct Receiver {
+    pub id: String,
+    pub layout: Mutex<storage::Layout>,
+    pub phone: Mutex<Option<(Instant, u64)>>,
+    pub meter: Meter,
     pub folder: Mutex<PathBuf>,
     pub recent: Mutex<VecDeque<Receipt>>,
     pub pin: String,
@@ -43,6 +48,14 @@ impl Receiver {
     pub fn new(folder: PathBuf) -> Self {
         let random = getrandom::u32().expect("OS randomness unavailable");
         Self {
+            id: format!(
+                "{:016x}{:016x}",
+                getrandom::u64().unwrap(),
+                getrandom::u64().unwrap()
+            ),
+            layout: Mutex::default(),
+            phone: Mutex::default(),
+            meter: Meter::default(),
             folder: Mutex::new(folder),
             recent: Mutex::default(),
             pin: format!("{:06}", random % 1_000_000),
@@ -63,6 +76,11 @@ impl Receiver {
         {
             attempts.push_back(Instant::now());
             return Err(Status::UNAUTHORIZED);
+        }
+        if let Some(id) = headers.get("x-swipe-receiver")
+            && id.as_bytes() != self.id.as_bytes()
+        {
+            return Err(Status::CONFLICT);
         }
         Ok(())
     }
@@ -183,18 +201,49 @@ async fn pair(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(receiver): State<Arc<Receiver>>,
     headers: HeaderMap,
-) -> Result<(Status, [(&'static str, &'static str); 1]), Status> {
+) -> Result<(Status, HeaderMap), Status> {
     if !is_local(peer.ip()) {
         return Err(Status::FORBIDDEN);
     }
     receiver.check_pin(&headers)?;
     *receiver.paired.lock().unwrap() = true;
-    Ok((Status::NO_CONTENT, [("x-swipe-checksum", "sha256")]))
+    if let Ok(free) = number(&headers, "x-swipe-phone-free") {
+        *receiver.phone.lock().unwrap() = Some((Instant::now(), free));
+    }
+    let mut out = HeaderMap::new();
+    out.insert("x-swipe-checksum", "sha256".parse().unwrap());
+    out.insert("x-swipe-receiver", receiver.id.parse().unwrap());
+    out.insert("cache-control", "no-store".parse().unwrap());
+    let folder = receiver.folder.lock().unwrap().clone();
+    if let Ok(Ok(free)) = tokio::task::spawn_blocking(move || fs2::available_space(folder)).await {
+        out.insert("x-swipe-free", free.into());
+    }
+    Ok((Status::NO_CONTENT, out))
 }
 
 // A size match is only a hint. Read the actual file on every positive result,
 // including checks made just before the phone removes a duplicate.
 fn find_copy(folder: &std::path::Path, bytes: u64, hash: &str) -> io::Result<Option<String>> {
+    if let Some(found) = find_in(folder, bytes, hash)? {
+        return Ok(Some(found));
+    }
+    for entry in std::fs::read_dir(folder)?.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if storage::managed(&name)
+            && entry
+                .metadata()
+                .is_ok_and(|m| m.is_dir() && storage::ordinary(&m))
+            && let Ok(Some(found)) = find_in(&entry.path(), bytes, hash)
+        {
+            return Ok(Some(format!("{name}/{found}")));
+        }
+    }
+    Ok(None)
+}
+
+fn find_in(folder: &std::path::Path, bytes: u64, hash: &str) -> io::Result<Option<String>> {
     for entry in std::fs::read_dir(folder)?.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -205,7 +254,7 @@ fn find_copy(folder: &std::path::Path, bytes: u64, hash: &str) -> io::Result<Opt
         let Ok(before) = entry.metadata() else {
             continue;
         };
-        if before.len() != bytes {
+        if !storage::ordinary(&before) || before.len() != bytes {
             continue;
         }
         let Ok(mut file) = std::fs::File::open(entry.path()) else {
@@ -275,12 +324,23 @@ async fn upload(
     }
 
     let folder = receiver.folder.lock().unwrap().clone();
-    let (file, path) = tokio::task::spawn_blocking(move || NamedTempFile::new_in(folder))
-        .await
-        .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
-        .map_err(storage_error)?
-        .into_parts();
+    let child = receiver
+        .layout
+        .lock()
+        .unwrap()
+        .directory(modified, &headers)
+        .map_err(|_| Status::BAD_REQUEST)?;
+    let root = folder.clone();
+    let directory = child.clone();
+    let (file, path) = tokio::task::spawn_blocking(move || {
+        NamedTempFile::new_in(storage::destination(&folder, &directory, bytes)?)
+    })
+    .await
+    .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+    .map_err(storage_error)?
+    .into_parts();
     let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, tokio::fs::File::from_std(file));
+    let transfer = receiver.meter.start(bytes);
     let mut stream = body.into_data_stream();
     let mut digest = Sha256::new();
     let mut total = 0;
@@ -295,6 +355,7 @@ async fn upload(
         }
         file.write_all(&chunk).await.map_err(storage_error)?;
         digest.update(&chunk);
+        transfer.update(total);
     }
     file.flush().await.map_err(storage_error)?;
     if total != bytes {
@@ -308,10 +369,18 @@ async fn upload(
     let (saved_name, duplicate) = tokio::task::spawn_blocking(move || {
         // Serialize the lookup and publish step, never the network transfer.
         let _guard = state.publish.lock().unwrap();
-        if let Some(existing) = find_copy(temp.path().parent().unwrap(), bytes, &hash)? {
+        if let Some(existing) = find_copy(&root, bytes, &hash)? {
             return Ok((existing, true));
         }
-        finish(temp, &name, modified, bytes).map(|saved| (saved, false))
+        let saved = finish(temp, &name, modified, bytes)?;
+        Ok((
+            if child.is_empty() {
+                saved
+            } else {
+                format!("{child}/{saved}")
+            },
+            false,
+        ))
     })
     .await
     .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
@@ -464,10 +533,20 @@ mod tests {
             "authorization",
             format!("Bearer {}", receiver.pin).parse().unwrap(),
         );
-        assert_eq!(
-            runtime.block_on(pair(ConnectInfo(peer), State(receiver.clone()), headers)),
-            Ok((Status::NO_CONTENT, [("x-swipe-checksum", "sha256")]))
-        );
+        headers.insert("x-swipe-phone-free", "123".parse().unwrap());
+        let (status, out) = runtime
+            .block_on(pair(
+                ConnectInfo(peer),
+                State(receiver.clone()),
+                headers.clone(),
+            ))
+            .unwrap();
+        assert_eq!(status, Status::NO_CONTENT);
+        assert_eq!(out["x-swipe-checksum"], "sha256");
+        assert_eq!(out["x-swipe-receiver"], receiver.id.as_str());
+        assert_eq!(receiver.phone.lock().unwrap().unwrap().1, 123);
+        headers.insert("x-swipe-receiver", "other".parse().unwrap());
+        assert_eq!(receiver.check_pin(&headers), Err(Status::CONFLICT));
         assert!(*receiver.paired.lock().unwrap());
     }
 
@@ -540,7 +619,14 @@ mod tests {
         assert_eq!(check(&receiver.pin), Ok(Status::NOT_FOUND));
         let (_, Json(fresh)) = send("one").unwrap();
         assert!(!fresh.duplicate);
-        fs::remove_file(dir.path().join("photo.jpg")).unwrap();
+        std::fs::remove_file(dir.path().join("photo.jpg")).unwrap();
+        *receiver.layout.lock().unwrap() = storage::Layout::Month;
+        let (_, Json(organized)) = send("one").unwrap();
+        assert_eq!(organized.name, "2023-11/photo.jpg");
+        *receiver.layout.lock().unwrap() = storage::Layout::Flat;
+        assert!(send("one").unwrap().1.0.duplicate);
+        assert_eq!(check(&receiver.pin), Ok(Status::NO_CONTENT));
+        fs::remove_file(dir.path().join(organized.name)).unwrap();
         assert_eq!(check(&receiver.pin), Ok(Status::NOT_FOUND));
     }
 

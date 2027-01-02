@@ -6,8 +6,8 @@ export function direction(dx, dy, width) {
 }
 
 export function size(bytes) {
-  const unit = Math.min(3, Math.max(0, Math.floor(Math.log2(bytes) / 10)))
-  return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB'][unit]
+  const unit = Math.min(4, Math.max(0, Math.floor(Math.log2(bytes) / 10)))
+  return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit]
 }
 
 export function verifiedIds(items, limit) {
@@ -18,8 +18,9 @@ export function shouldClean({ enabled, automatic, hidden, dragging, idle, confir
   return enabled && automatic > 0 && !hidden && !dragging && idle && !confirming
 }
 
-export function transferLabel({ queued, failed, saved, progress, active }) {
+export function transferLabel({ queued, failed, saved, progress, active, waiting }) {
   if (queued) return active ? `${queued} queued · ${progress}%` : `${queued} queued`
+  if (waiting) return `${waiting} paused`
   if (failed) return `${failed} failed`
   if (saved) return `Queue · ${saved}`
   return 'Queue'
@@ -80,4 +81,16 @@ export function recordReview(stats, recovered, action) {
   if (!recovered) stats.remaining--
   if (!recovered && action === 'keep') stats.kept++
   if (recovered && action === 'move') stats.kept--
+}
+
+
+export function transferStats({ speed, remaining, progress }) {
+  if (progress === 100) return 'Verifying…'
+  if (!speed) return 'Connecting…'
+  const seconds = Math.ceil(remaining / speed)
+  return size(speed) + '/s · ' + (seconds < 60 ? seconds + 's' : Math.ceil(seconds / 60) + ' min') + ' left'
+}
+
+export function lowSpace(bytes) {
+  return Number.isFinite(bytes) && bytes >= 0 && bytes < 1024 ** 3
 }

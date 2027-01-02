@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { albumLabel, groupSkipped, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
+import { transferStats, lowSpace, albumLabel, groupSkipped, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
 
 test('taps, short drags and vertical scrolling cannot send a file', () => {
   assert.equal(direction(0, 0, 320), null)
@@ -125,4 +125,21 @@ test('remaining count spans pages and rewind does not count the same card twice'
   recordReview(stats, true, 'move')
   recordReview(stats, false, 'move')
   assert.deepEqual(stats, { remaining: 0, kept: 49 })
+})
+
+test('transfer estimates handle connection, file verification and slow uploads', () => {
+  assert.equal(transferStats({ speed: 0 }), 'Connecting…')
+  assert.equal(transferStats({ progress: 100, speed: 0 }), 'Verifying…')
+  assert.equal(transferStats({ speed: 1024, remaining: 1300 }), '1.0 KB/s · 2s left')
+  assert.equal(transferStats({ speed: 1024, remaining: 61000 }), '1.0 KB/s · 1 min left')
+  assert.equal(transferLabel({ waiting: 3 }), '3 paused')
+})
+
+test('unknown capacity is distinct from a full disk', () => {
+  assert.equal(lowSpace(-1), false)
+  assert.equal(lowSpace(undefined), false)
+  assert.equal(lowSpace(0), true)
+  assert.equal(lowSpace(1024 ** 3 - 1), true)
+  assert.equal(lowSpace(1024 ** 3), false)
+  assert.equal(size(1024 ** 4), '1.0 TB')
 })

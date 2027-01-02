@@ -16,7 +16,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.IntConsumer;
+import java.util.function.LongConsumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -24,6 +24,12 @@ import org.json.JSONObject;
 final class Receiver {
     private final String base;
     private final String pin;
+    private String identity = "";
+    long free = -1;
+
+    static long phoneFree() {
+        return android.os.Environment.getExternalStorageDirectory().getUsableSpace();
+    }
 
     Receiver(String address, String pin) throws IOException {
         if (!address.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{1,5}")) {
@@ -56,6 +62,7 @@ final class Receiver {
         http.setInstanceFollowRedirects(false);
         http.setUseCaches(false);
         http.setRequestProperty("Authorization", "Bearer " + pin);
+        if (!identity.isEmpty()) http.setRequestProperty("X-Swipe-Receiver", identity);
         http.setConnectTimeout(6000);
         http.setReadTimeout(30000);
         return http;
@@ -69,24 +76,38 @@ final class Receiver {
             case 401 -> "Pair again with the current PC PIN.";
             case 403 -> "Use the same trusted Wi-Fi as your PC.";
             case 404 -> "Check the address and run the latest Swipe Backup desktop app.";
+            case 409 -> "This is a different PC. Pair with the original receiver.";
             case 429 -> "Too many PIN attempts. Wait a minute and try again.";
             case 507 -> "Check the backup folder and free space on the PC.";
             default -> "Unexpected PC response (" + status + ").";
         };
-        throw new Rejected(message);
+        throw new Rejected(message, status);
     }
 
     static class Rejected extends IOException {
-        Rejected(String message) { super(message); }
+        final int status;
+        Rejected(String message) { this(message, 0); }
+        Rejected(String message, int status) { super(message); this.status = status; }
     }
 
-    void pair() throws IOException {
+    String pair(String expected) throws IOException {
+        // Learn the ID from the authenticated response before binding subsequent requests.
+        identity = "";
         HttpURLConnection http = connect("pair");
         try {
+            http.setRequestProperty("X-Swipe-Phone-Free", Long.toString(phoneFree()));
             requireStatus(http, 204);
+            String id = http.getHeaderField("X-Swipe-Receiver");
+            if (id == null) id = "";
+            if ((!id.isEmpty() && !id.matches("[0-9a-f]{32}")) || (!expected.isEmpty() && !expected.equals(id))) {
+                throw new Rejected("Different receiver. Pair with the original PC to resume.", 409);
+            }
+            identity = id;
+            free = http.getHeaderFieldLong("X-Swipe-Free", -1);
             if (!"sha256".equals(http.getHeaderField("X-Swipe-Checksum"))) {
                 throw new Rejected("Update Swipe Backup on the PC to verify file contents, then pair again.");
             }
+            return identity;
         } finally {
             http.disconnect();
         }
@@ -111,9 +132,10 @@ final class Receiver {
         }
     }
 
-    String send(String name, long size, long modified, InputStream source, IntConsumer progress)
+    String send(Library.Item item, InputStream source, LongConsumer progress)
             throws IOException, JSONException {
-        HttpURLConnection http = connect("files/" + Uri.encode(name));
+        long size = item.bytes, modified = item.modified;
+        HttpURLConnection http = connect("files/" + Uri.encode(item.name));
         // HttpURLConnection has a read timeout but no write timeout. Bound stalls
         // without imposing a maximum duration on large, healthy video uploads.
         AtomicLong lastWrite = new AtomicLong(SystemClock.elapsedRealtime());
@@ -127,6 +149,10 @@ final class Receiver {
             http.setRequestMethod("POST");
             http.setRequestProperty("Content-Type", "application/octet-stream");
             http.setRequestProperty("X-Modified-Ms", Long.toString(modified));
+            String path = item.album.substring(item.album.indexOf(':') + 1);
+            String album = new java.io.File(path).getName();
+            http.setRequestProperty("X-Swipe-Album", Uri.encode(album));
+            http.setRequestProperty("X-Swipe-Offset", Integer.toString(java.util.TimeZone.getDefault().getOffset(modified) / 60000));
             http.setFixedLengthStreamingMode(size);
             http.setDoOutput(true);
             MessageDigest digest = sha256();
@@ -143,7 +169,7 @@ final class Receiver {
                     long now = SystemClock.elapsedRealtime();
                     lastWrite.set(now);
                     if (now - last > 120 || sent == size) {
-                        progress.accept((int) (sent * 100L / size));
+                        progress.accept(sent);
                         last = now;
                     }
                 }

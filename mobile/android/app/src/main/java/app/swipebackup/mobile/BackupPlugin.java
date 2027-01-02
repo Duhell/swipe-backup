@@ -38,6 +38,7 @@ public class BackupPlugin extends Plugin {
     private PluginCall requesting, deleting;
     private final ExecutorService previews = Executors.newSingleThreadExecutor();
     private final ExecutorService checks = Executors.newSingleThreadExecutor();
+    private final ExecutorService probes = Executors.newSingleThreadExecutor();
     private TransferQueue queue;
     private List<TransferQueue.Job> batch = List.of();
     private ActivityResultLauncher<Intent> manage;
@@ -236,6 +237,7 @@ public class BackupPlugin extends Plugin {
     @Override protected void handleOnDestroy() {
         previews.shutdownNow();
         checks.shutdownNow();
+        probes.shutdownNow();
     }
 
     private void startTransfers() {
@@ -255,7 +257,7 @@ public class BackupPlugin extends Plugin {
             if (backup) {
                 String pc = connection.getString("address", "");
                 if (pc.isEmpty()) { call.reject("Pair your PC first."); return; }
-                queue.enqueue(item, pc, automatic());
+                queue.enqueue(item, pc, connection.getString("receiver", ""), automatic());
             }
             library.mark(key, backup);
             if (backup) startTransfers();
@@ -267,12 +269,42 @@ public class BackupPlugin extends Plugin {
 
     @PluginMethod
     public void transfers(PluginCall call) {
-        call.resolve(queue.snapshot(call.getBoolean("details", false)));
+        call.resolve(queue.snapshot(call.getBoolean("details", false),
+                connection.getString("address", ""), connection.getString("receiver", "")));
+    }
+
+    // Never block swipes or previews on a LAN timeout. Ignore a late probe after re-pairing.
+    @PluginMethod
+    public void probe(PluginCall call) {
+        probes.execute(() -> {
+            JSObject result = new JSObject().put("phone", Receiver.phoneFree());
+            java.util.Map<String, ?> prefs = connection.getAll();
+            String address = (String) prefs.get("address");
+            if (address != null) {
+                try {
+                    Receiver receiver = new Receiver(address, (String) prefs.get("pin"));
+                    String known = (String) prefs.get("receiver");
+                    String id = receiver.pair(known == null ? "" : known);
+                    if (prefs.equals(connection.getAll())) {
+                        if (!id.isEmpty() && (known == null || known.isEmpty())) {
+                            connection.edit().putString("receiver", id).apply();
+                        }
+                        result.put("online", true).put("free", receiver.free);
+                        if (queue.resume(address, id)) startTransfers();
+                    }
+                } catch (Receiver.Rejected e) {
+                    result.put("issue", e.getMessage()).put("checkAgain", e.status == 409 || e.status == 429);
+                } catch (IOException e) {
+                    result.put("online", false);
+                }
+            }
+            call.resolve(result);
+        });
     }
 
     @PluginMethod
     public void retry(PluginCall call) {
-        queue.retry(connection.getString("address", ""));
+        queue.retry(connection.getString("address", ""), connection.getString("receiver", ""));
         startTransfers();
         call.resolve();
     }
@@ -306,8 +338,9 @@ public class BackupPlugin extends Plugin {
             return;
         }
         try {
-            receiver.pair();
-            connection.edit().putString("address", address).putString("pin", pin).apply();
+            String id = receiver.pair("");
+            connection.edit().putString("address", address).putString("pin", pin).putString("receiver", id).apply();
+            if (queue.resume(address, id)) startTransfers();
             call.resolve(status());
         } catch (Receiver.Rejected e) {
             call.reject(e.getMessage());
@@ -342,9 +375,14 @@ public class BackupPlugin extends Plugin {
                     // Never leave an automatic deletion waiting on later network checks.
                     if (auto && !selected.isEmpty()) break;
                     Library.Item item = job.verify(getContext().getContentResolver());
-                    if (!job.pc.equals(connection.getString("address", ""))
-                            || !new Receiver(job.pc, connection.getString("pin", ""))
-                                    .stillSaved(item.bytes, job.duplicateHash)) {
+                    String address = connection.getString("address", "");
+                    if (job.receiver.isEmpty() ? !job.pc.equals(address)
+                            : !job.receiver.equals(connection.getString("receiver", ""))) {
+                        throw new IOException("Different PC");
+                    }
+                    Receiver receiver = new Receiver(address, connection.getString("pin", ""));
+                    receiver.pair(job.receiver);
+                    if (!receiver.stillSaved(item.bytes, job.duplicateHash)) {
                         throw new IOException("Duplicate no longer verified");
                     }
                 }

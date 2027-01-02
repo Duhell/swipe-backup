@@ -928,6 +928,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3084,14 +3094,17 @@ name = "swipe-backup"
 version = "0.6.0"
 dependencies = [
  "axum",
+ "fs2",
  "futures-util",
  "getrandom 0.4.4",
+ "percent-encoding",
  "rfd",
  "serde",
  "sha2",
  "tauri",
  "tauri-build",
  "tempfile",
+ "time",
  "tokio",
 ]
 
@@ -3436,7 +3449,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

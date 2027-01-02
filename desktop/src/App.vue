@@ -44,15 +44,15 @@ async function refresh() {
 }
 onMounted(() => {
   refresh()
-  timer = setInterval(() => { if (!document.hidden) refresh() }, 2000)
+  timer = setInterval(() => { if (!document.hidden) refresh() }, 800)
 })
 onUnmounted(() => { clearInterval(timer); clearTimeout(copyTimer) })
 
-async function folder(command) {
+async function folder(command, args) {
   choosing.value = true
   folderError.value = ''
   try {
-    await invoke(command)
+    await invoke(command, args)
     await refresh()
   } catch (message) {
     folderError.value = String(message)
@@ -80,8 +80,14 @@ async function copy(field) {
 }
 
 function size(bytes) {
-  const index = Math.min(3, Math.floor(Math.log2(bytes) / 10))
-  return (bytes / 1024 ** index).toFixed(index ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB'][index]
+  const index = Math.min(4, Math.max(0, Math.floor(Math.log2(bytes) / 10)))
+  return (bytes / 1024 ** index).toFixed(index ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][index]
+}
+function eta({ remaining, speed }) {
+  if (!remaining) return 'Verifying…'
+  if (!speed) return 'Starting…'
+  const seconds = Math.ceil(remaining / speed)
+  return size(speed) + '/s · ' + (seconds < 60 ? seconds + 's' : Math.ceil(seconds / 60) + ' min') + ' left'
 }
 </script>
 
@@ -136,6 +142,24 @@ function size(bytes) {
             </div>
           </div>
           <p>{{ state.folder }}</p>
+          <label class="organize">New backups
+            <select :value="state.layout" :disabled="choosing" @change="folder('set_layout', { layout: $event.target.value })">
+              <option value="flat">One folder</option>
+              <option value="year">By year</option>
+              <option value="month">By month</option>
+              <option value="album">By album</option>
+            </select>
+          </label>
+          <div class="capacity">
+            <small v-for="(bytes, device) in { PC: state.free, Phone: state.phone }" :key="device"
+                   :class="{ low: bytes != null && bytes < 1073741824 }">
+              {{ device }} · {{ bytes == null ? '—' : size(bytes) + ' free' }}{{ bytes != null && bytes < 1073741824 ? ' · Low space' : '' }}
+            </small>
+          </div>
+          <div v-if="state.progress" class="meter">
+            <strong>Receiving · {{ eta(state.progress) }}</strong>
+            <progress :max="state.progress.total" :value="state.progress.total - state.progress.remaining"/>
+          </div>
           <p class="error" v-if="folderError" role="alert">{{ folderError }}</p>
         </section>
         <section class="recent">

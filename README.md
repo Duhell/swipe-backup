@@ -45,7 +45,21 @@ For a local build without a bundled APK, install the Android app separately. Pai
 2. Install the Android APK. Allow access to the photos and videos you want to review. The app requests original media access to preserve embedded metadata, which can include location. Android 14 and newer can limit access to selected files.
 3. Pair by QR or tap **Pair PC** and enter the displayed IPv4 address including its port and six-digit PIN. To update the PIN after a receiver restart, use **Settings → Backup PC**.
 4. On **Review**, tap a photo to open it fullscreen. Pinch or double-tap to zoom and drag to pan. Tap once to hide or show the close control. Use Close or Android Back to return to the same photo. Tap a video to play it locally. Tap again for pause and seek controls. Close the player to return to the same card. Swipe left to keep a file or right to queue it. The next preview appears immediately. There is no undo window. If a right swipe opens pairing, swipe again once paired.
-5. **Queue** shows progress, verified copies and failures. Transfers run one at a time in an Android data-sync foreground service, including while the app is minimized. Pending entries persist in SQLite and resume when the app reopens. Retry failures with the original PC paired. With the v0.6.0 receiver, retries reuse matching files. **Already on PC** means the receiver verified an existing copy.
+5. **Queue** shows progress, verified copies and failures. Transfers run one at a time in an Android data-sync foreground service, including while the app is minimized. Pending entries persist in SQLite and resume when the app reopens. Retry failures with the original PC paired. With the v0.6.0 or newer receiver, retries reuse matching files. **Already on PC** means the receiver verified an existing copy.
+
+### Organize new backups on the PC
+
+In **Backup folder → New backups**, choose **One folder** (default), **By year** (`2027`), **By month** (`2027-01`), or **By album** (`Album - Camera`). The receiver remembers this setting. It only applies to future uploads. Existing files stay where they are, including duplicates found under an earlier layout.
+
+Dates use the file modification time and the phone’s time zone offset at that date. Older clients use UTC. Album folders use the last folder name, with unsafe characters replaced. Same-named albums share a destination and missing names use **Album - Other**.
+
+### Monitor and resume transfers
+
+- **Queue** shows phone and PC free space, current file speed, percentage and estimated time remaining. The desktop shows active transfers together and the last phone’s recent free space. Speed is an average since the transfer began. Verification time is separate. A dash means the measurement is unavailable.
+- Both apps warn below 1 GiB free. Android reports primary shared storage. The PC checks the destination before starting a file. Free space and retry manually after an insufficient-space error.
+- With v0.7.0 on both devices, interrupted jobs pause in SQLite. Android briefly checks for the receiver in the background and keeps checking while the app is open. Reopen the app after longer outages. Uploads restart from the beginning. After three interrupted retransmissions of a file, check Wi-Fi and use **Retry failed on paired PC**.
+- Use **Pair PC** again after a receiver restart or address change. The current PIN and the original receiver ID must match before paused work resumes. The ID helps distinguish computers sharing an address. Transfers remain unencrypted and require trusted Wi-Fi. Older jobs without an ID require manual retry after a failure.
+- Choose **Keep on phone** on a paused item to dismiss it. Failed checksums, changed media and storage errors never qualify for automatic deletion.
 
 ### Choose albums and browse skips
 
@@ -69,9 +83,9 @@ On Android 12 or newer, turn on **Settings → Delete automatically**, confirm a
 
 ### Duplicate detection
 
-The v0.6.0 receiver checks same-size regular media files directly in the chosen folder, including renamed files. It skips symbolic links and subfolders. A matching SHA-256 reuses the existing file and preserves its name and date. Different contents with the same name get a numbered filename. This saves storage. The original still travels over Wi-Fi and needs temporary disk space during upload.
+The receiver checks same-size regular media files in the chosen folder and, from v0.7.0, one level inside folders matching the year, month or album naming patterns. It skips symbolic links and unrelated directories. A matching SHA-256 reuses the existing file and preserves its name and date. Different contents with the same name get a numbered filename. This saves storage. The original still travels over Wi-Fi and needs temporary disk space during upload.
 
-Before removing a duplicate, Android v0.6.0 also asks the paired receiver to read and hash its copy again. If that fails, the phone keeps the original. Check the folder and connection, then retry from Queue. Use v0.6.0 on both devices for this protection. Older phones lack this additional check and older receivers store separate copies.
+Before removing a duplicate, Android v0.6.0 or newer also asks the paired receiver to read and hash its copy again. If that fails, the phone keeps the original. Check the folder and connection, then retry from Queue. Use at least v0.6.0 on both devices for this protection. Older phones lack this additional check and older receivers store separate copies.
 
 The deck generates bounded, aspect-preserving previews from the original media for the current and next two files and the previous skip. It loads up to 50 unreviewed items and refills when exhausted. Clearing app data removes pairing, review history and the queue.
 
@@ -144,6 +158,8 @@ Expect HTTP 201, a new entry in Recently received and a byte-for-byte copy in th
 
 Check the address and PIN with `GET /v1/pair` using the same Authorization header. HTTP 204 confirms authentication. The mobile client also requires the response header `X-Swipe-Checksum: sha256` before sending media. Repeat the check before each upload.
 
+v0.7.0 clients send optional `X-Swipe-Phone-Free` (bytes) on pairing. The receiver returns its persistent `X-Swipe-Receiver` ID and `X-Swipe-Free` (available bytes when known). Android compares the ID with the queued target and sends it on upload and duplicate verification. A mismatching ID returns HTTP 409. The ID is a routing safeguard, not a cryptographic identity.
+
 Send one request per file to `POST /v1/files/{name}`. Percent-encode the original UTF-8 filename as one path segment. Send raw bytes without multipart framing or compression.
 
 | Header | Required value |
@@ -152,13 +168,15 @@ Send one request per file to `POST /v1/files/{name}`. Percent-encode the origina
 | Content-Length | Exact original byte count, greater than zero |
 | X-Modified-Ms | Original modification time as Unix milliseconds |
 
+Optional upload headers include `X-Swipe-Album` (percent-encoded UTF-8 folder label) and `X-Swipe-Offset` (minutes east of UTC at modification time).
+
 The server validates the filename and media extension, streams to a temporary file, sets the modification time, syncs and verifies the byte count, then saves without overwriting. Collisions become sample (1).jpg, sample (2).jpg and so on. Both endpoints calculate SHA-256 while streaming. The receiver returns its digest after publishing the complete file or verifying an identical existing copy. This checks the transferred bytes. It does not authenticate the peer, encrypt the network, or detect subsequent disk damage. For a three-byte test body containing `abc`, the receipt looks like
 
 ```json
 {"saved":true,"duplicate":false,"name":"sample.jpg","bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","received":1700000000}
 ```
 
-The returned name is the actual saved filename. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and both a matching integer byte count and a matching lowercase SHA-256 digest. Keep the original on every error, missing response or mismatch. For a receipt with `duplicate: true`, Android stores the verified digest and sends an authenticated `POST /v1/duplicates/{bytes}` with `X-Swipe-SHA256` before removal. Only HTTP 204 confirms the existing copy. A missing match returns HTTP 404.
+The returned name is the saved path relative to the backup folder. The received timestamp uses Unix seconds. Only consider removal from the phone after HTTP 201 with saved set to true and both a matching integer byte count and a matching lowercase SHA-256 digest. Keep the original on every error, missing response or mismatch. For a receipt with `duplicate: true`, Android stores the verified digest and sends an authenticated `POST /v1/duplicates/{bytes}` with `X-Swipe-SHA256` before removal. Only HTTP 204 confirms the existing copy. A missing match returns HTTP 404.
 
 Common errors include 400 for invalid metadata, filename or body, 401 for a wrong PIN, 403 for a non-local client, 408 after 60 seconds without a chunk, 429 after ten failed PIN attempts in a rolling minute across all clients and 507 for storage errors.
 
@@ -184,23 +202,23 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## Release a new version
 
-Start from a clean checkout on `main` with the latest release tag available. Replace `0.6.1` with the next version.
+Start from a clean checkout on `main` with the latest release tag available. Replace `0.7.1` with the next version.
 
 ```sh
 git fetch --tags
-node scripts/release.mjs prepare 0.6.1
+node scripts/release.mjs prepare 0.7.1
 git diff
 ```
 
 The script updates both package manifests and lockfiles, Rust and Tauri versions, Android version name and code, and drafts a dated [changelog](CHANGELOG.md) entry from commits since the current tag. Edit the draft into user-facing changes, review it and run the checks above. Then publish the version.
 
 ```sh
-node scripts/release.mjs notes v0.6.1
+node scripts/release.mjs notes v0.7.1
 git add CHANGELOG.md desktop mobile
-git commit -m "Release 0.6.1"
-git tag v0.6.1
+git commit -m "Release 0.7.1"
+git tag v0.7.1
 git push origin main
-git push origin v0.6.1
+git push origin v0.7.1
 ```
 
 The [release workflow](.github/workflows/release.yml) rejects mismatched tags, version files and missing changelog entries. It signs one APK, embeds it in both installers on native runners and publishes the three files and checksums with the matching changelog notes. The [checks workflow](.github/workflows/checks.yml) runs on pull requests and pushes to main without signing credentials.

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod meter;
 mod receiver;
+mod storage;
 
 use receiver::{Receipt, Receiver};
 use serde::Serialize;
@@ -42,6 +44,10 @@ struct Snapshot {
     installer: bool,
     folder: PathBuf,
     recent: VecDeque<Receipt>,
+    layout: storage::Layout,
+    free: Option<u64>,
+    phone: Option<u64>,
+    progress: Option<meter::Progress>,
 }
 
 // UDP connect asks the OS for the local route without sending any packets.
@@ -66,9 +72,26 @@ fn snapshot(state: State<Desktop>) -> Snapshot {
         pin: receiver.pin.clone(),
         installer: receiver::has_installer(),
         paired: *receiver.paired.lock().unwrap(),
+        layout: *receiver.layout.lock().unwrap(),
+        free: fs2::available_space(&folder).ok(),
+        phone: receiver
+            .phone
+            .lock()
+            .unwrap()
+            .filter(|(t, _)| t.elapsed().as_secs() < 45)
+            .map(|(_, bytes)| bytes),
+        progress: receiver.meter.progress(),
         folder,
         recent: receiver.recent.lock().unwrap().clone(),
     }
+}
+
+#[tauri::command]
+fn set_layout(state: State<Desktop>, layout: storage::Layout) -> Result<(), String> {
+    let mut current = state.receiver.layout.lock().unwrap();
+    fs::write(state.config.with_file_name("layout"), layout.key()).map_err(|e| e.to_string())?;
+    *current = layout;
+    Ok(())
 }
 
 #[tauri::command]
@@ -156,7 +179,18 @@ fn main() {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let receiver = Arc::new(Receiver::new(folder));
+            let mut receiver = Receiver::new(folder);
+            let identity = dir.join("receiver-id");
+            match fs::read_to_string(&identity) {
+                Ok(id) if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    receiver.id = id
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => fs::write(identity, &receiver.id)?,
+            }
+            *receiver.layout.lock().unwrap() =
+                storage::Layout::load(&fs::read_to_string(dir.join("layout")).unwrap_or_default());
+            let receiver = Arc::new(receiver);
             app.manage(Desktop {
                 config,
                 server_error: serve(receiver.clone()),
@@ -192,6 +226,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            set_layout,
             choose_folder,
             open_folder
         ])

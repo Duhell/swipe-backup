@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { albumLabel, albumTitle, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
+import { transferStats, lowSpace, albumLabel, albumTitle, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
 import Gallery from './Gallery.vue'
 import Icon from './Icon.vue'
 import icon from './icon.png'
@@ -30,8 +30,30 @@ const delta = ref(0)
 const dragging = ref(false)
 const playing = ref(false)
 const queue = ref({ items: [], saved: 0, queued: 0, failed: 0 })
+const storage = ref({})
+const connection = computed(() => {
+  if (!status.value.address) return 'Pair PC'
+  if (storage.value.issue) return 'Pair again'
+  return storage.value.online == null ? 'Paired' : storage.value.online ? 'Connected' : 'Offline'
+})
+let nextProbe = 0, probing = false
+async function probe() {
+  if (probing || document.hidden || Date.now() < nextProbe || (storage.value.issue && !storage.value.checkAgain)) return
+  const previous = storage.value
+  probing = true
+  try {
+    const result = await phone.probe()
+    if (storage.value === previous) {
+      storage.value = result
+      nextProbe = Date.now() + (result.issue ? 60000 : result.online === false || queue.value.waiting ? 8000 : 15000)
+    }
+  } catch {
+    nextProbe = Date.now() + 15000
+  } finally { probing = false }
+}
+
 const native = Capacitor.isNativePlatform()
-const retryable = computed(() => queue.value.items.some(job => job.state === 'failed' && job.pc === status.value.address))
+const retryable = computed(() => queue.value.items.some(job => job.state === 'failed' && job.paired))
 const hasLegacy = ref(false)
 const photos = computed(() => deck.cursor < 0
   ? deck.cards.slice(0, 3)
@@ -148,6 +170,9 @@ async function pair() {
   try {
     status.value = await phone.pair({ address: address.value.trim(), pin: pin.value })
     pin.value = ''
+    storage.value = {}
+    nextProbe = 0
+    probe()
     navigate(status.value.access ? 'deck' : 'permission')
     busy.value = false
     if (status.value.access) await refresh()
@@ -235,7 +260,9 @@ async function poll() {
       details = screen.value === 'queue'
       snapshot = await phone.transfers({ details })
     } while (details !== (screen.value === 'queue') && !document.hidden)
+    if ((!queue.value.waiting && snapshot.waiting) || (queue.value.active && !snapshot.active)) nextProbe = 0
     queue.value = snapshot
+    probe()
     if (shouldClean({
       enabled: status.value.auto, automatic: snapshot.automatic, hidden: document.hidden,
       dragging: dragging.value, idle: !busy.value && Date.now() - lastSwipe > 750 && screen.value === 'deck',
@@ -353,7 +380,10 @@ function finish(event) {
 
 function visibility() {
   if (document.hidden) resetDrag()
-  else if (screen.value !== 'pair' && !cleaning.value) refresh()
+  else if (screen.value !== 'pair' && !cleaning.value) {
+    nextProbe = 0
+    refresh()
+  }
 }
 
 onMounted(async () => {
@@ -377,10 +407,13 @@ onUnmounted(() => {
     <header v-if="screen !== 'start'">
       <img :src="icon" width="31" height="31" alt="">
       <h1>Swipe Backup</h1>
-      <button v-if="status.access && screen !== 'pair'" class="pair-link" :disabled="busy" :class="{ connected: status.address }" @click="showPair()">
-        <Icon name="pc"/>{{ status.address ? 'Paired' : 'Pair PC' }}
+      <button v-if="status.access && screen !== 'pair'" class="pair-link" :disabled="busy" :class="{ connected: storage.online }" @click="showPair()">
+        <Icon name="pc"/>{{ connection }}
       </button>
     </header>
+    <p v-if="screen === 'deck' && (lowSpace(storage.free) || lowSpace(storage.phone))" role="alert">
+      Low space on {{ lowSpace(storage.free) ? 'PC' : 'phone' }} · {{ size(lowSpace(storage.free) ? storage.free : storage.phone) }} free
+    </p>
     <p v-if="error" role="alert" @click="error = ''">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
 
@@ -488,7 +521,7 @@ onUnmounted(() => {
         <template v-else>
           <Icon name="check"/>
           <h2>All caught up</h2>
-          <p>{{ queue.queued ? 'Backups are still running.' : 'No more files to review.' }}</p>
+          <p>{{ queue.waiting ? 'Backups paused. Check Queue.' : queue.queued ? 'Backups are still running.' : 'No more files to review.' }}</p>
           <button v-if="canRewind" class="last-skip" :class="{ ready: intent }" @click="goBack">
             <Icon name="down"/> Rewind last skip
           </button>
@@ -518,6 +551,19 @@ onUnmounted(() => {
     <section v-else class="page">
       <h2>Backup queue</h2>
       <p>{{ queue.queued }} pending · {{ queue.saved }} saved · {{ queue.failed }} failed</p>
+      <div class="panel capacity">
+        <div v-for="(bytes, label) in { Phone: storage.phone, PC: storage.free }" :key="label" :class="{ warning: lowSpace(bytes) }">
+          <small>{{ label }} · {{ lowSpace(bytes) ? 'Low space' : 'Free space' }}</small>
+          <strong>{{ bytes >= 0 ? size(bytes) : '—' }}</strong>
+        </div>
+      </div>
+      <p v-if="storage.issue" role="alert">{{ storage.issue }}</p>
+      <p v-if="queue.waiting" class="paused">{{ queue.waiting }} paused · Backups resume when the original PC reconnects. Pair again if the PIN changed.</p>
+      <div v-if="queue.active" class="live">
+        <strong>{{ transferStats(queue) }}</strong>
+        <span>{{ queue.progress }}%</span>
+        <q-linear-progress :value="queue.progress/100" />
+      </div>
       <p v-if="cleaning" role="status">Checking originals and PC copies…</p>
       <div class="panel" v-if="queue.saved">
         <h3>Saved on PC</h3>
@@ -535,8 +581,8 @@ onUnmounted(() => {
       </div>
       <div class="job" v-for="job in queue.items" :key="job.id">
         <div><bdi>{{ job.name }}</bdi><small>{{ job.pc }}</small></div>
-        <span class="job-status" :class="job.legacy ? 'legacy' : job.state">{{ job.duplicate ? 'Already on PC' : job.legacy ? 'Size only' : job.id === queue.active ? queue.progress+'%' : {saved:'Verified',queued:'Waiting',failed:'Failed'}[job.state] }}</span>
-        <q-linear-progress v-if="job.id === queue.active" :value="queue.progress/100" />
+        <span class="job-status" :class="job.legacy ? 'legacy' : job.state">{{ job.duplicate ? 'Already on PC' : job.legacy ? 'Size only' : job.id === queue.active ? queue.progress+'%' : {saved:'Verified',queued:'Queued',waiting:'Paused',failed:'Failed'}[job.state] }}</span>
+        <q-btn v-if="job.state === 'waiting'" flat no-caps label="Keep on phone" @click="queueAction(job.id)" />
         <template v-if="job.error"><p>{{ job.error }} Original kept.</p>
           <q-btn flat no-caps label="Dismiss" @click="queueAction(job.id)" />
         </template>
