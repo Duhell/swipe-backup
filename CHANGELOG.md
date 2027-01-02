@@ -2,6 +2,23 @@
 
 Each tagged version has a dated entry. The release workflow publishes the matching section as the GitHub release notes.
 
+## 0.8.0 - 2027-01-02
+
+### Update both apps
+
+Install the desktop update first, then update Android using the signed APK. **v0.8.0 requires both devices to update and pair once.** The old HTTP backup API is disabled. Existing files stay in place. On upgrade, Android clears the old PIN and disarms automatic removal for existing jobs.
+
+### Secure pairing and backups
+
+- Compare the four fingerprint groups in Android with the desktop display before entering the one-time PIN. The QR now carries only the PC address. Never enter a PIN in the browser.
+- Media, enrollment credentials, storage reports and duplicate checks travel over HTTPS with the PC certificate pinned. The receiver remembers trusted phones across restarts. Android protects its credential with Android Keystore.
+- Revoke individual phones in desktop **Settings → Trusted phones**. Match the ID shown in Android Settings. **Forget PC** clears the phone’s local pairing and disables automatic deletion.
+- If the PC address changes, scan again. A matching trusted PC can reconnect without another PIN.
+
+### Network setup
+
+Allow TCP 47821 and 47822 on trusted Wi-Fi only. The QR landing page, bundled APK and public certificate discovery still use HTTP. For first installs, prefer the signed APK from GitHub Releases. Saved PC files retain their original format.
+
 ## 0.7.0 - 2027-01-02
 
 ### Organize backups
