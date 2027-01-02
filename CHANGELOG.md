@@ -2,6 +2,24 @@
 
 Each tagged version has a dated entry. The release workflow publishes the matching section as the GitHub release notes.
 
+## 1.0.0 - 2027-01-02
+
+### First stable release
+
+Swipe Backup 1.0 lets you review photos and videos on Android and back up original files to your Linux or Windows PC over trusted Wi-Fi. No cloud account is required.
+
+### Safer cleanup
+
+- The phone keeps originals by default. Before any manual or automatic removal, the Android app now reads the phone original again and asks the paired PC to verify a matching file by size and SHA-256. This covers new uploads, duplicates and saved entries from earlier versions.
+- Keep the paired PC available during cleanup. Manual cleanup checks up to 100 entries for that PC. If any check fails, the whole batch stays on your phone. Retry a missing backup from Queue.
+- Automatic deletion remains optional on Android 12 and newer. A failed removal check keeps the original for manual review. Large videos can take longer to verify.
+
+### Privacy and upgrading
+
+- Open **Settings → Permissions and privacy** on Android or read the [privacy guide](https://github.com/Duhell/swipe-backup/blob/v1.0.0/PRIVACY.md) for media access, embedded GPS data, storage and permanent deletion.
+- Quit the previous receiver from the tray and install the desktop update. Install the signed Android APK over v0.8.0 or v0.9.0 to keep pairing, queue and review history. For older versions, update both devices and pair once.
+- Downloads include the signed Android APK, Linux AMD64 DEB, Windows x64 installer and SHA256SUMS. The desktop installers include the same APK for QR downloads.
+
 ## 0.9.0 - 2027-01-02
 
 ### Check for updates
