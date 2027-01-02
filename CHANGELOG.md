@@ -2,6 +2,23 @@
 
 Each tagged version has a dated entry. The release workflow publishes the matching section as the GitHub release notes.
 
+## 0.9.0 - 2027-01-02
+
+### Check for updates
+
+- Android and desktop now show the installed version in **Settings → App updates**. Choose **Check for updates** to check the latest stable release on GitHub. Open the release page to choose your download.
+- Update checks are manual. You can keep backing up over local Wi-Fi without internet access.
+
+### Review and accessibility
+
+- Turn on **Settings → Review buttons** on Android to tap Keep and Back up in place of the swipe hints. Gestures still work. Both input methods follow your automatic deletion setting.
+- Android announces the current file and remaining count to screen readers. Holding an arrow key no longer advances through multiple files. Desktop improves keyboard focus and labels for file lists, transfers and phone access controls.
+
+### Performance and upgrading
+
+- Both apps check transfer status less often while idle and refresh when you return. Active transfers keep frequent progress updates.
+- Install over v0.8.0 to keep your pairing and queue. Quit the old receiver from the tray first. If upgrading from an earlier version, update both apps and pair once.
+
 ## 0.8.0 - 2027-01-02
 
 ### Update both apps
