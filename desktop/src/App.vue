@@ -157,7 +157,7 @@ function size(bytes) {
             <li v-for="(file, index) in files" :key="index">
               <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>
               <bdi>{{ file.name }}</bdi>
-              <small>{{ size(file.bytes) }}</small>
+              <small>{{ file.duplicate ? 'Already saved' : size(file.bytes) }}</small>
               <small>{{ clock.format(file.received * 1000) }}</small>
             </li>
           </ul>

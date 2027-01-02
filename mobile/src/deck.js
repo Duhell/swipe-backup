@@ -56,3 +56,28 @@ export function advance(deck, action) {
   }
   return item
 }
+
+export function albumTitle(id) {
+  const path = id.slice(id.indexOf(':') + 1).split('/').filter(Boolean)
+  return path.at(-1) || 'Storage root'
+}
+
+export function albumLabel(ids) {
+  return ids.length === 0 ? 'All albums' : ids.length === 1 ? albumTitle(ids[0]) : ids.length + ' albums'
+}
+
+export function groupSkipped(items, formatter) {
+  const days = new Map()
+  for (const item of items) {
+    const day = formatter.format(item.modified)
+    if (!days.has(day)) days.set(day, [])
+    days.get(day).push(item)
+  }
+  return [...days]
+}
+
+export function recordReview(stats, recovered, action) {
+  if (!recovered) stats.remaining--
+  if (!recovered && action === 'keep') stats.kept++
+  if (recovered && action === 'move') stats.kept--
+}

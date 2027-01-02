@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
+import { albumLabel, albumTitle, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, size, transferLabel } from './deck.js'
+import Gallery from './Gallery.vue'
 import Icon from './Icon.vue'
 import icon from './icon.png'
 
@@ -9,6 +10,11 @@ const phone = registerPlugin('Backup')
 const status = ref({})
 const screen = ref('start')
 const busy = ref(false)
+const stats = reactive({ remaining: 0, kept: 0 })
+const albums = ref([])
+const filters = ref(JSON.parse(localStorage.getItem('albums') || '[]'))
+const draft = ref([])
+const revision = ref(0)
 const deck = reactive({ cards: [], skipped: [], cursor: -1 })
 const card = computed(() => currentCard(deck))
 const canRewind = computed(() => deck.cursor + 1 < deck.skipped.length)
@@ -66,7 +72,11 @@ async function refresh(request = false) {
     }
     const recovered = deck.cursor >= 0 ? card.value?.key : null
     const previous = new Map(previews.value.map(item => [item.key, item]))
-    const { items, skipped } = await phone.list()
+    const { items, skipped, remaining, kept, albums: available } = await phone.list({ albums: filters.value })
+    albums.value = available
+    stats.remaining = remaining
+    stats.kept = kept
+    revision.value++
     const reuse = item => previous.get(item.key) || item
     deck.cards = items.map(reuse)
     deck.skipped = skipped.map(reuse)
@@ -83,6 +93,42 @@ async function refresh(request = false) {
       pendingLink = null
     }
   }
+}
+
+async function applyAlbums() {
+  if (busy.value) return
+  filters.value = [...draft.value]
+  localStorage.setItem('albums', JSON.stringify(filters.value))
+  deck.cursor = -1
+  navigate('deck')
+  await refresh()
+}
+
+async function openGallery() {
+  if (await refresh() && screen.value === 'deck') navigate('gallery')
+}
+
+async function queueSkipped(keys) {
+  if (busy.value || !keys.length) return
+  if (status.value.auto && dialog.value !== 'batch') {
+    selection.value = keys
+    dialog.value = 'batch'
+    return
+  }
+  dialog.value = ''
+  busy.value = true
+  let queued = 0
+  for (const key of keys) {
+    try {
+      await phone.review({ key, backup: true })
+      queued++
+    } catch { /* Unavailable files stay out of the transfer queue. */ }
+  }
+  busy.value = false
+  navigate('deck')
+  await refresh()
+  message(queued === keys.length ? queued + ' queued for backup' : queued + ' queued · ' + (keys.length - queued) + ' unavailable')
+  poll()
 }
 
 function showPair(details) {
@@ -146,7 +192,11 @@ async function decide(action) {
   if (!item.preview && !item.missing) return
   lastSwipe = Date.now()
   error.value = notice.value = ''
+  const recovered = deck.cursor >= 0
   const reviewed = advance(deck, action)
+  recordReview(stats, recovered, action)
+  const album = albums.value.find(entry => entry.id === item.album)
+  if (!recovered && album) album.remaining--
   if (card.value) exitDirection.set(item.key, action === 'move' ? 1 : -1)
   if (!reviewed) return
   try {
@@ -207,6 +257,7 @@ async function cleanup(automatic) {
     error.value = e.message
   } finally {
     cleaning.value = false
+    if (!deck.cards.length && stats.remaining && screen.value === 'deck') await refresh()
     poll()
   }
 }
@@ -220,6 +271,7 @@ function reviewSaved(action) {
 
 async function confirm() {
   const action = dialog.value
+  if (action === 'batch') return queueSkipped(selection.value)
   dialog.value = ''
   error.value = ''
   try {
@@ -325,7 +377,7 @@ onUnmounted(() => {
     <header v-if="screen !== 'start'">
       <img :src="icon" width="31" height="31" alt="">
       <h1>Swipe Backup</h1>
-      <button v-if="status.access && screen !== 'pair'" class="pair-link" :class="{ connected: status.address }" @click="showPair()">
+      <button v-if="status.access && screen !== 'pair'" class="pair-link" :disabled="busy" :class="{ connected: status.address }" @click="showPair()">
         <Icon name="pc"/>{{ status.address ? 'Paired' : 'Pair PC' }}
       </button>
     </header>
@@ -360,7 +412,40 @@ onUnmounted(() => {
       <q-btn flat no-caps label="Cancel" :disable="busy" @click="pin = ''; navigate(status.access ? 'deck' : 'permission')" />
     </form>
 
+    <section v-else-if="screen === 'albums'" class="gallery">
+      <div class="library-heading">
+        <button aria-label="Back to Review" @click="navigate('deck')"><Icon name="left"/></button>
+        <h2>Choose albums</h2>
+      </div>
+      <div class="page">
+        <p>Choose one or more folders. Counts show files left to review.</p>
+        <div class="panel">
+          <button class="rowlink" :aria-pressed="!draft.length" @click="draft = []">
+            <Icon name="deck"/><span>All albums<small>Include new folders automatically</small></span>
+            <Icon v-if="!draft.length" name="check"/>
+          </button>
+          <label v-for="album in albums" :key="album.id" class="rowlink">
+            <input type="checkbox" v-model="draft" :value="album.id">
+            <span>{{ albumTitle(album.id) }}<small>{{ album.id.replace('external_primary:', '') }}</small></span>
+            <b>{{ album.remaining }}</b>
+          </label>
+        </div>
+      </div>
+      <div class="gallery-footer"><q-btn unelevated no-caps color="primary" :label="'Review · ' + albumLabel(draft)" @click="applyAlbums"/></div>
+    </section>
+
+    <Gallery v-else-if="screen === 'gallery'" :total="stats.kept" :label="albumLabel(filters)"
+             :paired="!!status.address" :busy="busy" :revision="revision"
+             @back="navigate('deck')" @pair="showPair()" @queue="queueSkipped"/>
+
     <section v-else-if="screen === 'deck'" class="deck">
+      <div class="library-bar">
+        <button :disabled="busy || cleaning" @click="draft = filters.filter(id => albums.some(a => a.id === id)); navigate('albums')">
+          <span>{{ albumLabel(filters) }}</span><Icon name="next"/>
+        </button>
+        <small>{{ stats.remaining }} left</small>
+        <button :disabled="busy || cleaning" @click="openGallery"><Icon name="grid"/>Skipped {{ stats.kept }}</button>
+      </div>
       <template v-if="card">
         <div class="stage" role="group" tabindex="0" aria-label="Swipe left to keep, right to back up, down to rewind. Tap to open."
             @keydown.down.prevent="goBack" @keydown.enter.self.prevent="openMedia"
@@ -426,20 +511,21 @@ onUnmounted(() => {
              aria-label="Delete automatically" @update:model-value="value => { dialog = value ? 'enable' : 'disable'; if (!value) confirm() }" />
         </label>
         <p v-if="!status.supportsAuto">Android 11 requires confirmation. Remove verified originals together from Queue.</p>
-        <p v-else>{{ status.auto ? 'New right swipes permanently remove the original after the PC verifies the backup. Return to Review to finish pending removals.' : 'Keep originals until you choose to remove verified backups in Queue.' }}</p>
+        <p v-else>{{ status.auto ? 'New backups, including gallery selections, permanently remove the original after the PC verifies the backup. Return to Review to finish pending removals.' : 'Keep originals until you choose to remove verified backups in Queue.' }}</p>
       </div>
     </section>
 
     <section v-else class="page">
       <h2>Backup queue</h2>
       <p>{{ queue.queued }} pending · {{ queue.saved }} saved · {{ queue.failed }} failed</p>
+      <p v-if="cleaning" role="status">Checking originals and PC copies…</p>
       <div class="panel" v-if="queue.saved">
         <h3>Saved on PC</h3>
         <p v-if="queue.legacy" class="warning">Earlier backups marked “Size only” have no checksum. Check those copies on your PC before removing originals.</p>
         <p>{{ queue.saved }} {{ queue.saved === 1 ? 'original is' : 'originals are' }} still on your phone.</p>
         <div class="tools">
-          <q-btn no-caps outline color="negative" :label="queue.saved > 100 ? 'Remove first 100' : 'Remove originals'" @click="reviewSaved('delete')" />
-          <q-btn no-caps flat color="primary" label="Keep copies" @click="reviewSaved('keep')" />
+          <q-btn no-caps outline color="negative" :disable="cleaning" :label="queue.saved > 100 ? 'Remove first 100' : 'Remove originals'" @click="reviewSaved('delete')" />
+          <q-btn no-caps flat color="primary" :disable="cleaning" label="Keep copies" @click="reviewSaved('keep')" />
         </div>
       </div>
       <p v-if="queue.failed && !retryable">Pair with the original PC to retry these backups.</p>
@@ -449,7 +535,7 @@ onUnmounted(() => {
       </div>
       <div class="job" v-for="job in queue.items" :key="job.id">
         <div><bdi>{{ job.name }}</bdi><small>{{ job.pc }}</small></div>
-        <span class="job-status" :class="job.legacy ? 'legacy' : job.state">{{ job.legacy ? 'Size only' : job.id === queue.active ? queue.progress+'%' : {saved:'Verified',queued:'Waiting',failed:'Failed'}[job.state] }}</span>
+        <span class="job-status" :class="job.legacy ? 'legacy' : job.state">{{ job.duplicate ? 'Already on PC' : job.legacy ? 'Size only' : job.id === queue.active ? queue.progress+'%' : {saved:'Verified',queued:'Waiting',failed:'Failed'}[job.state] }}</span>
         <q-linear-progress v-if="job.id === queue.active" :value="queue.progress/100" />
         <template v-if="job.error"><p>{{ job.error }} Original kept.</p>
           <q-btn flat no-caps label="Dismiss" @click="queueAction(job.id)" />
@@ -468,8 +554,12 @@ onUnmounted(() => {
       <div class="confirm">
         <template v-if="dialog === 'enable'">
           <h3>Delete after verification?</h3>
-          <p>For new right swipes, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
+          <p>For new swipes and gallery backups, permanently delete the phone original only after the PC confirms the file size and checksum. Allow media management in Android settings to skip individual prompts.</p>
           <p>Only use this on trusted Wi-Fi. Backups are unencrypted.</p>
+        </template>
+        <template v-else-if="dialog === 'batch'">
+          <h3>Back up {{ selection.length }} and remove originals?</h3>
+          <p>Automatic deletion is on. Each original will be permanently removed from this phone after verification on the PC.</p>
         </template>
         <template v-else-if="dialog === 'delete'">
           <h3>Remove {{ selection.length }} originals?</h3>
@@ -479,7 +569,7 @@ onUnmounted(() => {
         <template v-else><h3>Keep copies on this phone?</h3><p>Clear {{ selection.length }} saved backups from the list without deleting any files.</p></template>
         <div class="tools">
           <q-btn flat no-caps label="Cancel" @click="dialog = ''"/>
-          <q-btn unelevated no-caps :color="dialog === 'delete' ? 'negative' : 'primary'" :label="dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>
+          <q-btn unelevated no-caps :color="dialog === 'delete' ? 'negative' : 'primary'" :label="dialog === 'batch' ? 'Back up' : dialog === 'enable' ? 'Enable' : dialog === 'delete' ? 'Remove' : 'Keep copies'" @click="confirm"/>
         </div>
       </div>
     </q-dialog>

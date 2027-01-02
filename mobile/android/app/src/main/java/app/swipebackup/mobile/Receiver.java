@@ -100,7 +100,18 @@ final class Receiver {
         }
     }
 
-    void send(String name, long size, long modified, InputStream source, IntConsumer progress)
+    boolean stillSaved(long size, String hash) throws IOException {
+        HttpURLConnection http = connect("duplicates/" + size);
+        try {
+            http.setRequestMethod("POST");
+            http.setRequestProperty("X-Swipe-SHA256", hash);
+            return http.getResponseCode() == 204;
+        } finally {
+            http.disconnect();
+        }
+    }
+
+    String send(String name, long size, long modified, InputStream source, IntConsumer progress)
             throws IOException, JSONException {
         HttpURLConnection http = connect("files/" + Uri.encode(name));
         // HttpURLConnection has a read timeout but no write timeout. Bound stalls
@@ -151,6 +162,7 @@ final class Receiver {
                         size, digest.digest())) {
                     throw new JSONException("Invalid receipt");
                 }
+                return Receipt.duplicateHash(result.opt("duplicate"), result.getString("sha256"));
             }
         } finally {
             watchdog.cancel();

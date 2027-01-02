@@ -21,12 +21,12 @@ final class TransferQueue extends SQLiteOpenHelper {
         return instance;
     }
 
-    private TransferQueue(Context context) { super(context, "transfers.db", null, 2); }
+    private TransferQueue(Context context) { super(context, "transfers.db", null, 3); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, media TEXT UNIQUE NOT NULL,"
                 + " uri TEXT NOT NULL, name TEXT NOT NULL, pc TEXT NOT NULL, auto INTEGER NOT NULL,"
-                + " state TEXT NOT NULL DEFAULT 'queued', error TEXT, legacy INTEGER NOT NULL DEFAULT 0)");
+                + " state TEXT NOT NULL DEFAULT 'queued', error TEXT, duplicateHash TEXT, legacy INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX job_counts ON jobs(state,auto,legacy)");
     }
 
@@ -37,18 +37,21 @@ final class TransferQueue extends SQLiteOpenHelper {
             db.execSQL("CREATE INDEX job_counts ON jobs(state,auto,legacy)");
             db.execSQL("UPDATE jobs SET auto=0,legacy=1 WHERE state='saved'");
         }
+        if (before < 3) db.execSQL("ALTER TABLE jobs ADD COLUMN duplicateHash TEXT");
     }
 
     static final class Job {
         final long id;
         final String key, name, pc;
         final Uri uri;
+        String duplicateHash;
         Job(Cursor row) {
             id = row.getLong(0);
             key = row.getString(1);
             uri = Uri.parse(row.getString(2));
             name = row.getString(3);
             pc = row.getString(4);
+            duplicateHash = row.getString(5);
         }
         Library.Item verify(ContentResolver resolver) {
             return Library.verify(resolver, uri, key, name);
@@ -68,7 +71,7 @@ final class TransferQueue extends SQLiteOpenHelper {
     private List<Job> jobs(String where, int limit) {
         List<Job> list = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery(
-                "SELECT id,media,uri,name,pc FROM jobs WHERE " + where + " ORDER BY id LIMIT " + limit, null)) {
+                "SELECT id,media,uri,name,pc,duplicateHash FROM jobs WHERE " + where + " ORDER BY id LIMIT " + limit, null)) {
             while (rows.moveToNext()) list.add(new Job(rows));
         }
         return list;
@@ -83,9 +86,21 @@ final class TransferQueue extends SQLiteOpenHelper {
         return jobs(automatic ? "state='saved' AND auto=1" : "state='saved'", 100);
     }
 
+    boolean eligible(Job job, boolean automatic) {
+        String sql = "SELECT 1 FROM jobs WHERE id=? AND state='saved'" + (automatic ? " AND auto=1" : "");
+        try (Cursor row = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(job.id)})) {
+            return row.moveToFirst();
+        }
+    }
+
     void finish(Job job, String error) {
-        getWritableDatabase().execSQL("UPDATE jobs SET state=?, error=? WHERE id=? AND state='queued'",
-                new Object[]{error == null ? "saved" : "failed", error, job.id});
+        getWritableDatabase().execSQL("UPDATE jobs SET state=?, error=?, duplicateHash=? WHERE id=? AND state='queued'",
+                new Object[]{error == null ? "saved" : "failed", error, error == null ? job.duplicateHash : null, job.id});
+    }
+
+    void unverified(Job job) {
+        getWritableDatabase().execSQL("UPDATE jobs SET state='failed',error=?,duplicateHash=NULL WHERE id=? AND state='saved'",
+                new Object[]{"Could not recheck the PC copy. Reconnect and retry.", job.id});
     }
 
     void disableAutomatic() {
@@ -123,7 +138,7 @@ final class TransferQueue extends SQLiteOpenHelper {
         int queued = 0, failed = 0, saved = 0, automatic = 0, legacy = 0;
         JSONArray items = new JSONArray();
         String query = details
-                ? "SELECT state,auto,legacy,1,id,name,error,pc FROM jobs ORDER BY id"
+                ? "SELECT state,auto,legacy,1,id,name,error,pc,duplicateHash FROM jobs ORDER BY id"
                 : "SELECT state,auto,legacy,COUNT(*) FROM jobs GROUP BY state,auto,legacy";
         try (Cursor rows = getReadableDatabase().rawQuery(query, null)) {
             while (rows.moveToNext()) {
@@ -139,7 +154,7 @@ final class TransferQueue extends SQLiteOpenHelper {
                 if (details) items.put(new JSObject().put("id", rows.getLong(4))
                         .put("name", rows.getString(5)).put("state", state)
                         .put("error", rows.getString(6)).put("pc", rows.getString(7))
-                        .put("legacy", rows.getInt(2) == 1));
+                        .put("duplicate", !rows.isNull(8)).put("legacy", rows.getInt(2) == 1));
             }
         }
         return new JSObject().put("queued", queued).put("failed", failed).put("saved", saved)

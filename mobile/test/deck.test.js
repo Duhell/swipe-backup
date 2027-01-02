@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
+import { albumLabel, groupSkipped, recordReview, advance, currentCard, rewind, mediaTap, direction, verifiedIds, shouldClean, transferLabel, size } from '../src/deck.js'
 
 test('taps, short drags and vertical scrolling cannot send a file', () => {
   assert.equal(direction(0, 0, 320), null)
@@ -100,4 +100,29 @@ test('last 50 skips work after a page refill and on the empty deck', () => {
   assert.equal(advance(deck, 'move').key, 1)
   assert.equal(currentCard(deck), undefined)
   assert.equal(deck.skipped.length, 49)
+})
+
+test('album labels distinguish all, one folder and multiple selected folders', () => {
+  assert.equal(albumLabel([]), 'All albums')
+  assert.equal(albumLabel(['external_primary:DCIM/Camera/']), 'Camera')
+  assert.equal(albumLabel(['sd:Pictures/Screenshots/', 'external_primary:Download/']), '2 albums')
+})
+
+test('gallery groups skips by local modification day in library order', () => {
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', dateStyle: 'medium' })
+  const files = ['2027-01-02T01:00Z', '2027-01-01T16:00Z', '2027-01-01T15:59Z']
+    .map(value => ({ modified: Date.parse(value) }))
+  assert.deepEqual(groupSkipped(files, fmt), [
+    ['Jan 2, 2027', files.slice(0, 2)], ['Jan 1, 2027', files.slice(2)]
+  ])
+})
+
+test('remaining count spans pages and rewind does not count the same card twice', () => {
+  const stats = { remaining: 51, kept: 0 }
+  for (let i = 0; i < 50; i++) recordReview(stats, false, 'keep')
+  recordReview(stats, true, 'keep')
+  assert.deepEqual(stats, { remaining: 1, kept: 50 })
+  recordReview(stats, true, 'move')
+  recordReview(stats, false, 'move')
+  assert.deepEqual(stats, { remaining: 0, kept: 49 })
 })

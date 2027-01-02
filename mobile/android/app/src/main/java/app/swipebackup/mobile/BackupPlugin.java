@@ -37,6 +37,7 @@ public class BackupPlugin extends Plugin {
     private ActivityResultLauncher<IntentSenderRequest> deletion;
     private PluginCall requesting, deleting;
     private final ExecutorService previews = Executors.newSingleThreadExecutor();
+    private final ExecutorService checks = Executors.newSingleThreadExecutor();
     private TransferQueue queue;
     private List<TransferQueue.Job> batch = List.of();
     private ActivityResultLauncher<Intent> manage;
@@ -175,17 +176,27 @@ public class BackupPlugin extends Plugin {
     @PluginMethod
     public void list(PluginCall call) {
         try {
-            call.resolve(library.load());
+            Set<String> selected = new HashSet<>();
+            JSONArray ids = call.getArray("albums");
+            if (ids != null) {
+                for (int i = 0; i < ids.length(); i++) selected.add(ids.optString(i));
+            }
+            call.resolve(library.load(selected));
         } catch (RuntimeException e) {
             call.reject("Could not read your library. Check media access in Settings.");
         }
     }
 
     @PluginMethod
+    public void gallery(PluginCall call) {
+        call.resolve(library.gallery(Math.max(0, call.getInt("offset", 0))));
+    }
+
+    @PluginMethod
     public void preview(PluginCall call) {
         previews.execute(() -> {
             try {
-                call.resolve(new JSObject().put("url", library.preview(call.getString("key"))));
+                call.resolve(new JSObject().put("url", library.preview(call.getString("key"), call.getBoolean("small", false))));
             } catch (IOException | RuntimeException e) {
                 call.reject("Preview unavailable. Refresh your library.");
             }
@@ -224,6 +235,7 @@ public class BackupPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         previews.shutdownNow();
+        checks.shutdownNow();
     }
 
     private void startTransfers() {
@@ -314,21 +326,52 @@ public class BackupPlugin extends Plugin {
             call.resolve();
             return;
         }
+        checks.execute(() -> checkSaved(call, auto));
+    }
+
+    private void checkSaved(PluginCall call, boolean auto) {
         List<TransferQueue.Job> selected = new ArrayList<>();
         List<Uri> uris = new ArrayList<>();
         Set<Long> confirmed = confirmedIds(call);
+        boolean failed = false;
         for (TransferQueue.Job job : queue.saved(auto)) {
             // A second upload may finish while the confirmation dialog is open.
             if (!auto && !confirmed.contains(job.id)) continue;
             try {
-                uris.add(job.verify(getContext().getContentResolver()).uri);
+                if (job.duplicateHash != null) {
+                    // Never leave an automatic deletion waiting on later network checks.
+                    if (auto && !selected.isEmpty()) break;
+                    Library.Item item = job.verify(getContext().getContentResolver());
+                    if (!job.pc.equals(connection.getString("address", ""))
+                            || !new Receiver(job.pc, connection.getString("pin", ""))
+                                    .stillSaved(item.bytes, job.duplicateHash)) {
+                        throw new IOException("Duplicate no longer verified");
+                    }
+                }
                 selected.add(job);
+                if (auto && job.duplicateHash != null) break;
+            } catch (IOException unavailable) {
+                queue.unverified(job);
+                failed = true;
+                if (auto) break;
+            } catch (RuntimeException changed) {
+                queue.resolve(job, false);
+            }
+        }
+        // Re-read identities after any slow network calls, immediately before requesting deletion.
+        List<TransferQueue.Job> verified = new ArrayList<>();
+        for (TransferQueue.Job job : selected) {
+            try {
+                if (!queue.eligible(job, auto)) continue;
+                uris.add(job.verify(getContext().getContentResolver()).uri);
+                verified.add(job);
             } catch (RuntimeException changed) {
                 queue.resolve(job, false);
             }
         }
         if (uris.isEmpty()) {
-            call.reject("No unchanged originals available for removal. Check media access.");
+            call.reject(failed ? "Could not recheck the PC copy. Original kept. Retry in Queue."
+                    : "No unchanged originals available for removal. Check media access.");
             return;
         }
         getActivity().runOnUiThread(() -> {
@@ -337,7 +380,7 @@ public class BackupPlugin extends Plugin {
                 return;
             }
             deleting = call;
-            batch = selected;
+            batch = verified;
             try {
                 PendingIntent request = MediaStore.createDeleteRequest(getContext().getContentResolver(), uris);
                 deletion.launch(new IntentSenderRequest.Builder(request).build());

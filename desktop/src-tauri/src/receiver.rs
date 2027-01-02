@@ -23,6 +23,7 @@ use tokio::{io::AsyncWriteExt, time::timeout};
 #[derive(Clone, Serialize)]
 pub struct Receipt {
     saved: bool,
+    duplicate: bool,
     sha256: String,
     name: String,
     bytes: u64,
@@ -35,6 +36,7 @@ pub struct Receiver {
     pub pin: String,
     pub paired: Mutex<bool>,
     failures: Mutex<VecDeque<Instant>>,
+    publish: Mutex<()>,
 }
 
 impl Receiver {
@@ -46,6 +48,7 @@ impl Receiver {
             pin: format!("{:06}", random % 1_000_000),
             paired: Mutex::default(),
             failures: Mutex::default(),
+            publish: Mutex::default(),
         }
     }
 
@@ -70,6 +73,7 @@ pub fn routes(receiver: Arc<Receiver>) -> Router {
         .route("/android", get(android))
         .route("/SwipeBackup.apk", get(installer))
         .route("/v1/pair", get(pair))
+        .route("/v1/duplicates/{bytes}", post(duplicate))
         .route("/v1/files/{name}", post(upload))
         .with_state(receiver)
 }
@@ -188,6 +192,69 @@ async fn pair(
     Ok((Status::NO_CONTENT, [("x-swipe-checksum", "sha256")]))
 }
 
+// A size match is only a hint. Read the actual file on every positive result,
+// including checks made just before the phone removes a duplicate.
+fn find_copy(folder: &std::path::Path, bytes: u64, hash: &str) -> io::Result<Option<String>> {
+    for entry in std::fs::read_dir(folder)?.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !media_name(&name) || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(before) = entry.metadata() else {
+            continue;
+        };
+        if before.len() != bytes {
+            continue;
+        }
+        let Ok(mut file) = std::fs::File::open(entry.path()) else {
+            continue;
+        };
+        let mut digest = Sha256::new();
+        if std::io::copy(&mut file, &mut digest).ok() != Some(bytes)
+            || format!("{:x}", digest.finalize()) != hash
+        {
+            continue;
+        }
+        let after = std::fs::symlink_metadata(entry.path())?;
+        if after.is_file() && after.len() == bytes && after.modified()? == before.modified()? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+async fn duplicate(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(receiver): State<Arc<Receiver>>,
+    Path(bytes): Path<u64>,
+    headers: HeaderMap,
+) -> Result<Status, Status> {
+    if !is_local(peer.ip()) {
+        return Err(Status::FORBIDDEN);
+    }
+    receiver.check_pin(&headers)?;
+    let hash = headers
+        .get("x-swipe-sha256")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(Status::BAD_REQUEST)?;
+    if bytes == 0 || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Status::BAD_REQUEST);
+    }
+    let hash = hash.to_owned();
+    let folder = receiver.folder.lock().unwrap().clone();
+    let found = tokio::task::spawn_blocking(move || find_copy(&folder, bytes, &hash))
+        .await
+        .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+        .map_err(storage_error)?;
+    Ok(if found.is_some() {
+        Status::NO_CONTENT
+    } else {
+        Status::NOT_FOUND
+    })
+}
+
 async fn upload(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(receiver): State<Arc<Receiver>>,
@@ -235,13 +302,24 @@ async fn upload(
     }
 
     let temp = NamedTempFile::from_parts(file.into_inner().into_std().await, path);
-    let saved_name = tokio::task::spawn_blocking(move || finish(temp, &name, modified, bytes))
-        .await
-        .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
-        .map_err(storage_error)?;
+    let sha256 = format!("{:x}", digest.finalize());
+    let hash = sha256.clone();
+    let state = receiver.clone();
+    let (saved_name, duplicate) = tokio::task::spawn_blocking(move || {
+        // Serialize the lookup and publish step, never the network transfer.
+        let _guard = state.publish.lock().unwrap();
+        if let Some(existing) = find_copy(temp.path().parent().unwrap(), bytes, &hash)? {
+            return Ok((existing, true));
+        }
+        finish(temp, &name, modified, bytes).map(|saved| (saved, false))
+    })
+    .await
+    .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+    .map_err(storage_error)?;
     let receipt = Receipt {
         saved: true,
-        sha256: format!("{:x}", digest.finalize()),
+        sha256,
+        duplicate,
         name: saved_name,
         bytes,
         received: SystemTime::now()
@@ -440,5 +518,40 @@ mod tests {
             "one"
         );
         assert_eq!(receiver.recent.lock().unwrap().len(), 2);
+        fs::rename(dir.path().join("photo.jpg"), dir.path().join("renamed.png")).unwrap();
+        let (_, Json(copy)) = send("one").unwrap();
+        assert!(copy.duplicate);
+        assert_eq!(copy.name, "renamed.png");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        let check = |pin: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", format!("Bearer {pin}").parse().unwrap());
+            headers.insert("x-swipe-sha256", copy.sha256.parse().unwrap());
+            runtime.block_on(duplicate(
+                ConnectInfo("127.0.0.1:80".parse().unwrap()),
+                State(receiver.clone()),
+                Path(3),
+                headers,
+            ))
+        };
+        assert_eq!(check("wrong"), Err(Status::UNAUTHORIZED));
+        assert_eq!(check(&receiver.pin), Ok(Status::NO_CONTENT));
+        fs::write(dir.path().join("renamed.png"), "bad").unwrap();
+        assert_eq!(check(&receiver.pin), Ok(Status::NOT_FOUND));
+        let (_, Json(fresh)) = send("one").unwrap();
+        assert!(!fresh.duplicate);
+        fs::remove_file(dir.path().join("photo.jpg")).unwrap();
+        assert_eq!(check(&receiver.pin), Ok(Status::NOT_FOUND));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignore_links_and_non_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("other.txt");
+        fs::write(&target, "one").unwrap();
+        std::os::unix::fs::symlink(target, dir.path().join("link.jpg")).unwrap();
+        let hash = format!("{:x}", Sha256::digest("one"));
+        assert_eq!(find_copy(dir.path(), 3, &hash).unwrap(), None);
     }
 }

@@ -18,6 +18,16 @@ public class ReceiptTest {
                 || Receipt.matches(true, 3, hash.replace('a', 'b'), 3, digest)) {
             throw new AssertionError("Unexpected receipt verification result");
         }
+        if (Receipt.duplicateHash(null, hash) != null || Receipt.duplicateHash(false, hash) != null
+                || !hash.equals(Receipt.duplicateHash(true, hash))) {
+            throw new AssertionError("Duplicate receipt not recognized");
+        }
+        try {
+            Receipt.duplicateHash("true", hash);
+            throw new AssertionError("Accepted a non-boolean duplicate flag");
+        } catch (IllegalArgumentException expected) {
+            // A malformed flag must not bypass the duplicate recheck.
+        }
         System.out.println("Receipt checks passed");
     }
 }

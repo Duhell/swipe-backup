@@ -63,7 +63,7 @@ public final class TransferService extends Service {
             Library.Item item = job.verify(getContentResolver());
             try (InputStream source = getContentResolver().openInputStream(MediaStore.setRequireOriginal(item.uri))) {
                 if (source == null) return "Could not open the original file.";
-                receiver.send(item.name, item.bytes, item.modified, source, percent -> progress = percent);
+                job.duplicateHash = receiver.send(item.name, item.bytes, item.modified, source, percent -> progress = percent);
             }
             job.verify(getContentResolver());
             return null;

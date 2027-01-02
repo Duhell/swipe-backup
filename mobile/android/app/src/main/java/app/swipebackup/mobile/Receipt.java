@@ -4,6 +4,13 @@ package app.swipebackup.mobile;
 final class Receipt {
     private static final String HEX = "0123456789abcdef";
 
+    // Older receivers always publish a new copy and omit this flag.
+    static String duplicateHash(Object duplicate, String verifiedHash) {
+        if (duplicate == null || Boolean.FALSE.equals(duplicate)) return null;
+        if (!Boolean.TRUE.equals(duplicate)) throw new IllegalArgumentException("Invalid duplicate flag");
+        return verifiedHash;
+    }
+
     static boolean matches(Object saved, Object bytes, Object checksum, long size, byte[] digest) {
         if (!Boolean.TRUE.equals(saved) || !(bytes instanceof Long || bytes instanceof Integer)
                 || ((Number) bytes).longValue() != size || size <= 0
